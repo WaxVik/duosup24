@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.29.0"
+BOT_VERSION = "3.31.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -1766,6 +1766,66 @@ async def admins_cmd(msg: Message):
     await reply(msg, await build_admin_list())
 
 
+def item_sources(kind: str, key: str) -> list[str]:
+    """Как получить предмет — из правил игры (гача, заявки, достижения, крафт)."""
+    out = []
+    if kind == "fruit":
+        out.append(f"🎰 Гача: раз в 2 часа, шанс {GD.GACHA_CHANCE.get(key, 0):g}%")
+        if key in GD.SHOP:
+            out.append(f"💎 Магазин: {GD.SHOP[key]:g} Gram (Permanent)")
+    for ev, drops in GD.DROPS.items():
+        for k, ky, lo, hi in drops:
+            if (k, ky) == (kind, key):
+                out.append(f"🗺 Заявка «{EVENT_NAMES.get(ev, ev)}»: шанс {lo}–{hi}% у помощника")
+    for ev, items in GROUP_EV.items():
+        if any(g_key == key for _g_ev, g_key in items):
+            out.append(f"🗺 Заявка «{EVENT_NAMES.get(ev, ev)}»: группа от {GROUP_MIN} человек, "
+                       f"шанс {int(GROUP_CHANCE * 100)}% — выпадает всей группе")
+    for a in GD.ACHIEVEMENTS:
+        if tuple(a["reward"]) == (kind, key):
+            out.append(f"🏆 Достижение: {a['name']} — {GD.COUNTER_RU.get(a['counter'], a['counter'])}: {a['goal']}")
+    spec = GD.CRAFTS.get((kind, key))
+    if spec:
+        parts = [f"мастери {game_item_name(mk, mkey)} {need}" for mk, mkey, need in spec.get("mastery", [])]
+        parts += [f"мастери {game_item_name('style', mkey)} {need}" for mkey, need in spec.get("styles", {}).items()]
+        if spec.get("title"):
+            parts.append(f"титул {GD.TITLE_NAMES.get(spec['title'], spec['title'])}")
+        if spec.get("heart"):
+            parts.append(f"{spec['heart']} Сердце Левиафана")
+        if spec.get("helped"):
+            parts.append("помощь в заявках по списку")
+        out.append("🛠 Крафт: " + (", ".join(parts) or "—"))
+    return out
+
+
+async def game_announce_first(uid: int, kind: str, key: str) -> None:
+    """Первый участник получил предмет — объявляем в основном чате и открываем инфо получившему в личке."""
+    name = esc(game_item_name(kind, key))
+    k = await pool().fetchrow("SELECT username, full_name FROM known_users WHERE user_id=$1", uid)
+    who = mention(uid, k and k["username"], k and k["full_name"])
+    src = "\n".join(esc(x) for x in item_sources(kind, key)) or "—"
+    text = (f"🔓 <b>{name}</b> — первым получил(а) {who}!\n<blockquote>{src}</blockquote>\n"
+            "Подробности: Мини игры → ПВП → Информация.")
+    chat = await main_chat()
+    if chat:
+        try:
+            await B().send_message(chat, R(text), disable_web_page_preview=True)
+        except Exception:
+            pass
+    await dm(uid, text)
+
+
+async def set_member_tag(user_id: int, text: str) -> None:
+    """Тег участника в основном чате (пустая строка — снять)."""
+    chat = await main_chat()
+    if not chat:
+        return
+    try:
+        await _tg_call("setChatMemberTag", {"chat_id": chat, "user_id": user_id, "tag": (text or "")[:16]})
+    except Exception as exc:
+        LOG.warning("тег не выдан %s: %s", user_id, exc)
+
+
 async def set_rank(user_id: int, username: str | None, rank: int) -> None:
     level = {0: 0, 1: 1, 2: 2}[rank]
     await pool().execute(
@@ -1773,7 +1833,10 @@ async def set_rank(user_id: int, username: str | None, rank: int) -> None:
            ON CONFLICT (user_id) DO UPDATE SET level=$3, username=COALESCE($2, moderators.username),
            role=$4""",
         user_id, username, level, RANK_NAMES.get(rank) if rank else None)
+    if rank == 2:
+        await set_member_tag(user_id, RANK_NAMES.get(2, "Главный админ"))
     if rank == 0:
+        await set_member_tag(user_id, "")
         await pool().execute("UPDATE moderators SET role=NULL WHERE user_id=$1", user_id)
         await pool().execute("DELETE FROM admin_rights WHERE user_id=$1", user_id)
         await strip_admin(user_id)
@@ -1975,12 +2038,9 @@ async def uniqrole_cmd(msg: Message):
         """INSERT INTO unique_roles (user_id, username, role, created_at) VALUES ($1,$2,$3,$4)
            ON CONFLICT (user_id) DO UPDATE SET username=COALESCE($2, unique_roles.username), role=$3""",
         uid, uname, role, now_ts())
-    await pool().execute(
-        """INSERT INTO admin_rights (user_id, role, rights, updated_at) VALUES ($1,$2,$3::jsonb,$4)
-           ON CONFLICT (user_id) DO UPDATE SET role=$2, updated_at=$4""",
-        uid, role, json.dumps(DEFAULT_RIGHTS), now_ts())
-    report = await grant_default_access(uid, uname, fname, role, msg)
-    await reply(msg, f"({{20}}){mention(uid, uname, fname)} — уникальная роль: <b>{esc(role)}</b>\n" + "\n".join(report))
+    await set_member_tag(uid, role)
+    await reply(msg, f"({{20}}){mention(uid, uname, fname)} — уникальная роль: <b>{esc(role)}</b>\n"
+                     "Тег выдан автоматически. Роль не даёт прав админа и не добавляет в админ-чат.")
     await refresh_admin_list()
 
 
@@ -2139,7 +2199,7 @@ async def on_chat_member(update: ChatMemberUpdated):
     chat_id = update.chat.id
     if chat_id == await admin_chat():
         row = await pool().fetchrow("SELECT role, rights FROM admin_rights WHERE user_id=$1", user.id)
-        if row and (await rank_of(user.id) > 0 or await pool().fetchval("SELECT 1 FROM unique_roles WHERE user_id=$1", user.id)):
+        if row and await rank_of(user.id) > 0:  # уникальные роли в админ-чат не добавляются
             import json
             rights = row["rights"] if isinstance(row["rights"], dict) else json.loads(row["rights"] or "{}")
             if await promote_in(chat_id, user.id, rights, row["role"] or "Админ"):
@@ -2763,9 +2823,12 @@ async def setrules_text(msg: Message, state: FSMContext):
 PROFILE_ICONS = {"tag": "5854776233950188167", "msgs": "5891243564309942507", "warn": "5881702736843511327",
                  "date": "5967412305338568701", "award": "5350488305362315240"}
 PROFILE_FALLBACK = {"tag": "📌", "msgs": "💬", "warn": "⚠️", "date": "🗓", "award": "🏆", "titles": "🔴", "ach": "🔴"}
-PROFILE_SEP = "━┅━┅━┅━┅━┅━≪•≫━┅━┅━┅━┅━┅━"
+PROFILE_SEP = "━┅━┅━┅━┅━≪•≫━┅━┅━┅━┅━"
 # 🔴 у «Титулы» и «Достижения» — настраиваются в /addemoji → «Эмодзи профиля»
 PROFILE_CUSTOM = [("titles", "Титулы (🔴)"), ("ach", "Достижения (🔴)")]
+# Режимы показа профиля Rich-блоками (если Telegram не принял — пробуем следующий):
+# 0 — ник по центру (pullquote) + раскрывающиеся блоки (details); 1 — без центрирования; 2 — старые цитаты
+PROFILE_MODES = (0, 1, 2)
 
 
 async def profile_icons() -> dict[str, str]:
@@ -2787,10 +2850,27 @@ async def profile_data(user_id: int) -> dict:
         "comment": (row and row["profile_comment"]) or "—", "nick": row and row["roblox_username"],
         "awards": [x.strip() for x in ((row and row["achievements"]) or "").split("\n") if x.strip()],
         "titles": titles, "ach": ach, "active": active, "joined": fmt_date(row["joined_at"] if row else None),
+        **await profile_game(user_id),
     }
 
 
+async def profile_game(uid: int) -> dict:
+    """Mini-Game: Honor/Bounty и текущее комбо. Пустые слоты (нет меча и т.п.) не показываются."""
+    p = await game_player(uid)
+    inv = await game_inventory(uid)
+    combo = await game_combo_get(uid, inv)
+    icons = await trade_icons()
+    items = []
+    for slot in COMBO_SLOTS:
+        key = combo.get(slot)
+        if key:
+            icon = game_icon_id(icons, slot, key, inv[slot].get(key, False)) or GI[SLOT_GI[slot]]
+            items.append((icon, GI_FALLBACK[SLOT_GI[slot]], game_item_name(slot, key)))
+    return {"honor": int(p["honor"] or 0), "bounty": int(p["bounty"] or 0), "combo": items}
+
+
 async def profile_html(user_id: int) -> str:
+    """Запасной вариант профиля обычным сообщением (если Rich-сообщения недоступны)."""
     from urllib.parse import quote
     d = await profile_data(user_id)
     ic = await profile_icons()
@@ -2801,13 +2881,17 @@ async def profile_html(user_id: int) -> str:
     who = f"@{esc(d['username'])}" if d["username"] else mention(user_id, None, d["full_name"])
     name = f" • {esc(d['full_name'])}" if d["full_name"] and d["username"] else ""
     nick = d["nick"]
-    nick_line = (f"<b>{esc(nick)}</b> — <a href=\"https://www.roblox.com/user.aspx?username={quote(nick)}\">"
-                 f"↗️ Профиль Roblox</a>") if nick else "<i>ник Roblox не указан</i>"
+    nick_line = (f"<b>{esc(nick)}</b>\n<a href=\"https://www.roblox.com/user.aspx?username={quote(nick)}\">"
+                 f"↗️ Перейти в Roblox</a>") if nick else "<i>ник Roblox не указан</i>"
     titles = "\n".join(f"• {esc(t)}" + (" (надет)" if t == d["active"] else "") for t in d["titles"]) or "—"
+    combo = "\n".join(f"{custom_emoji_html(i, f)} {esc(n)}" for i, f, n in d["combo"])
     return (
-        f"━┅━┅━┅━≪{e(44)} <b>PROFILE</b>≫━┅━┅━┅━\n{who}{name}\n{nick_line}\n{PROFILE_SEP}\n"
+        f"━┅━≪{e(44)} <b>PROFILE</b>≫━┅━\n{who}{name}\n{nick_line}\n{PROFILE_SEP}\n"
         f"{pe('tag')} <b>Тег:</b> {esc(d['tag'])}\n{pe('warn')} <b>Варны:</b> {d['warns']}/{MAX_WARNS}\n"
-        f"{pe('msgs')} <b>Кол-во сообщений:</b> {d['msgs']}\n{PROFILE_SEP}\n"
+        f"{pe('msgs')} <b>Кол-во сообщений:</b> {d['msgs']}\n"
+        f"━┅━≪🔢<b>Mini-Game</b>≫━┅━\n"
+        f"<b>Награда:</b> Honor {thousands(d['honor'])} / Bounty {thousands(d['bounty'])}\n"
+        f"<b>Текущее комбо:</b>\n{combo}\n\n"
         f"<blockquote expandable><b>Комментарий</b>\n<i>{comment_html(d['comment'])}</i></blockquote>\n"
         f"<blockquote expandable><b>Награды</b> {pe('award')}\n"
         + ("\n".join(f"• {esc(x)}" for x in d["awards"]) or "—") + "</blockquote>\n"
@@ -2818,8 +2902,9 @@ async def profile_html(user_id: int) -> str:
     )
 
 
-async def profile_blocks(user_id: int, center: bool = True) -> list:
-    """Профиль Rich-блоками: ник по центру, под ним кнопка «Перейти в Roblox», сворачиваемые блоки."""
+async def profile_blocks(user_id: int, mode: int = 0) -> list:
+    """Профиль Rich-блоками: ник по центру, под ним кнопка «Перейти в Roblox», блок Mini-Game,
+    раскрывающиеся блоки (нажал — раскрылось)."""
     from urllib.parse import quote
     d = await profile_data(user_id)
     ic = await profile_icons()
@@ -2829,22 +2914,22 @@ async def profile_blocks(user_id: int, center: bool = True) -> list:
         return rt_icon(ic.get(k), PROFILE_FALLBACK[k])
 
     def fold(title: list, lines: list) -> dict:
-        return {"type": "blockquote", "expandable": True, "blocks": [
-            {"type": "paragraph", "text": title}, *[{"type": "paragraph", "text": x} for x in (lines or ["—"])]]}
+        inner = [{"type": "paragraph", "text": x} for x in (lines or ["—"])]
+        if mode < 2:  # настоящий раскрывающийся блок (как <details> в HTML)
+            return {"type": "details", "summary": title, "blocks": inner}
+        return {"type": "blockquote", "expandable": True, "blocks": [{"type": "paragraph", "text": title}, *inner]}
 
     who = [rt_user(user_id, d["username"], d["full_name"])]
     if d["full_name"] and d["username"]:
         who.append(f" • {d['full_name']}")
-    nick_par: dict = {"type": "paragraph", "text": bold(d["nick"] or "—")}
-    if center:
-        nick_par["align"] = "center"
+    nick = bold(d["nick"] or "—")
     blocks: list = [
-        {"type": "paragraph", "text": ["━┅━┅━┅━≪", rt_emoji(44, "👤"), " ", bold("PROFILE"), "≫━┅━┅━┅━"]},
+        {"type": "paragraph", "text": ["━┅━≪", rt_emoji(44, "👤"), " ", bold("PROFILE"), "≫━┅━"]},
         {"type": "paragraph", "text": who},
-        nick_par,
+        {"type": "pullquote", "text": nick} if mode == 0 else {"type": "paragraph", "text": nick},
     ]
     if d["nick"]:
-        blocks.append({"type": "buttons", "align": "center" if center else "left", "buttons": [
+        blocks.append({"type": "buttons", "align": "center", "buttons": [
             {"text": [{"type": "custom_emoji", "custom_emoji_id": ROBLOX_ICON, "alternative_text": "↗️"}, " Перейти в Roblox"],
              "url": f"https://www.roblox.com/user.aspx?username={quote(d['nick'])}"}]})
     blocks += [
@@ -2852,10 +2937,11 @@ async def profile_blocks(user_id: int, center: bool = True) -> list:
         {"type": "paragraph", "text": [pe("tag"), " ", bold("Тег:"), f" {d['tag']}"]},
         {"type": "paragraph", "text": [pe("warn"), " ", bold("Варны:"), f" {d['warns']}/{MAX_WARNS}"]},
         {"type": "paragraph", "text": [pe("msgs"), " ", bold("Кол-во сообщений:"), f" {d['msgs']}"]},
-        {"type": "paragraph", "text": PROFILE_SEP},
-        {"type": "blockquote", "expandable": True, "blocks": [
-            {"type": "paragraph", "text": bold("Комментарий")},
-            {"type": "paragraph", "text": {"type": "italic", "text": comment_rich(d["comment"])}}]},
+        {"type": "paragraph", "text": ["━┅━≪🔢", bold("Mini-Game"), "≫━┅━"]},
+        {"type": "paragraph", "text": [bold("Награда:"), f" Honor {thousands(d['honor'])} / Bounty {thousands(d['bounty'])}"]},
+        {"type": "paragraph", "text": bold("Текущее комбо:")},
+        *[{"type": "paragraph", "text": [rt_icon(i, f), f" {n}"]} for i, f, n in d["combo"]],
+        fold([bold("Комментарий")], [{"type": "italic", "text": comment_rich(d["comment"])}]),
         fold([bold("Награды"), " ", pe("award")], [f"• {a}" for a in d["awards"]]),
         fold([bold("Титулы"), " ", pe("titles")], [f"• {t}" + (" (надет)" if t == d["active"] else "") for t in d["titles"]]),
         fold([bold("Достижения"), " ", pe("ach")], [f"• {a}" for a in d["ach"]]),
@@ -2866,13 +2952,13 @@ async def profile_blocks(user_id: int, center: bool = True) -> list:
 
 
 async def show_profile(msg: Message, user_id: int, markup=None) -> None:
-    for center in (True, False):  # если Telegram не принимает выравнивание по центру — пробуем без него
+    for mode in PROFILE_MODES:  # если Telegram не принял какой-то блок — пробуем попроще
         try:
-            await send_rich_blocks(msg.chat.id, await profile_blocks(user_id, center), topic_of(msg),
+            await send_rich_blocks(msg.chat.id, await profile_blocks(user_id, mode), topic_of(msg),
                                    msg.message_id if msg.chat.type != "private" else None, markup)
             return
         except Exception as exc:
-            LOG.warning("profile: Rich-блоки (center=%s) не получились: %s", center, exc)
+            LOG.warning("profile: Rich-блоки (режим %s) не получились: %s", mode, exc)
     await reply(msg, await profile_html(user_id), markup)
 
 
@@ -2902,9 +2988,9 @@ async def profile_cmd(msg: Message):
 @dp.callback_query(F.data == "menu_profile")
 async def menu_profile(cb: CallbackQuery):
     markup = kb([btn("Редактировать профиль ({24})", "profile_edit")], [btn("Навигация ({61})", "menu_nav")], [BACK()])
-    for center in (True, False):
+    for mode in PROFILE_MODES:
         try:
-            await edit_rich_blocks(cb.message.chat.id, cb.message.message_id, await profile_blocks(cb.from_user.id, center), markup)
+            await edit_rich_blocks(cb.message.chat.id, cb.message.message_id, await profile_blocks(cb.from_user.id, mode), markup)
             await cb.answer()
             return
         except Exception as exc:
@@ -8482,6 +8568,12 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.31.0", "PvP: исправлено начисление мастери (оно не сохранялось из-за ошибки в запросе к базе), новые аккуратные итоги боя; "
+               "профиль: блок Mini-Game с текущим комбо, ник по центру, раскрывающиеся блоки, новые разделители; "
+               "Информация: как получать мастери, Bounty/Honor и предметы — раскрывающиеся блоки по стилям, мечам и оружиям"),
+    ("3.30.0", "ПВП: в итогах урон, удары и остаток здоровья; первое получение предмета объявляется в чате и в личке с инструкцией; уникальные роли не дают админ-прав и выдают тег автоматически; главный админ получает тег"),
+    ("3.29.0", "Профиль: блок Mini-Game (Honor/Bounty, текущее комбо), сворачиваемые блоки стилей боя, мечей и оружий"),
+    ("3.28.1", "PvP: мастери начисляется всегда (победитель 10–50, проигравший 10–20); Сердце Левиафана и Shark Anchor выпадают на группу из 5+ с шансом 75%"),
     ("3.29.0", "Мини игры, этап 2: PvP по команде !пвп (комнаты, вызов ответом, кулдаун наград 3/3 на пару), стороны Пират/Моряк с Bounty и Honor, "
                "редактор комбо и статистика, 43 фрукта с шансами из игры, 39 мечей, 14 оружий, 13 стилей боя, крафты, дроп предметов с заявок, "
                "сердце Левиафана и Sanguine Art, Advanced Combat, скрытые способы получения, магазин Permanent-фруктов за Gram; новый профиль"),
@@ -9803,6 +9895,11 @@ async def game_give(uid: int, kind: str, key: str, perm: bool = False) -> bool:
         "INSERT INTO game_items (user_id, kind, key, got_at, perm) VALUES ($1,$2,$3,$4,$5) "
         "ON CONFLICT (user_id, kind, key) DO UPDATE SET perm=TRUE WHERE $5 AND NOT game_items.perm",
         uid, kind, key, now_ts(), perm)
+    if st.endswith(" 1") and uid != CREATOR_ID:
+        first = await pool().fetchval("SELECT 1 FROM game_items WHERE kind=$1 AND key=$2 AND user_id<>$3 AND user_id<>$4 LIMIT 1",
+                                      kind, key, uid, CREATOR_ID)
+        if not first:
+            asyncio.create_task(game_announce_first(uid, kind, key))
     return st.endswith(" 1")
 
 
@@ -9826,8 +9923,9 @@ async def game_mastery_map(uid: int) -> dict[tuple[str, str], int]:
 
 async def game_add_mastery(uid: int, kind: str, key: str, n: int) -> int:
     return int(await pool().fetchval(
-        "INSERT INTO game_mast (user_id, kind, key, mastery) VALUES ($1,$2,$3,LEAST($4,$5)) "
-        "ON CONFLICT (user_id, kind, key) DO UPDATE SET mastery=LEAST(game_mast.mastery + $4, $5) RETURNING mastery",
+        # ::int обязательно: без него Postgres считает LEAST($4,$5) текстом и запрос падает — мастери не сохранялось
+        "INSERT INTO game_mast (user_id, kind, key, mastery) VALUES ($1,$2,$3,LEAST($4::int,$5::int)) "
+        "ON CONFLICT (user_id, kind, key) DO UPDATE SET mastery=LEAST(game_mast.mastery + $4::int, $5::int) RETURNING mastery",
         uid, kind, key, n, GD.MASTERY_MAX))
 
 
@@ -10300,49 +10398,106 @@ async def g_ach_group(cb: CallbackQuery):
 # ---------------------------- информация ----------------------------
 @dp.callback_query(F.data == "g_info")
 async def g_info(cb: CallbackQuery):
+    """Информация: правила PvP, мастери, награды и как получить предметы (раскрывающиеся блоки).
+    Способ получения предмета виден, только когда кто-то из участников уже получил его первым."""
     uid = cb.from_user.id
-    disc = await game_discovered()
-    known = []
-    for ev, drops in GD.DROPS.items():
-        for kind, key, lo, hi in drops:
-            if known_for(uid, disc, f"drop:{ev}:{kind}:{key}"):
-                known.append(f"• {esc(game_item_name(kind, key))} — заявка «{esc(EVENT_NAMES.get(ev, ev))}», {lo}–{hi}%")
-    if known_for(uid, disc, "drop:leviathan:item:leviathan_heart"):
-        known.append(f"• Сердце Левиафана — заявка «Левиафан», от {GD.HEART_MIN_GROUP} человек, "
-                     f"{GD.HEART_CHANCE[0]}–{GD.HEART_CHANCE[1]}%, выпадает всей группе")
-    for (kind, key) in GD.CRAFTS:
-        if known_for(uid, disc, f"craft:{kind}:{key}"):
-            known.append(f"• {esc(game_item_name(kind, key))} — крафт")
-    for a in GD.ACHIEVEMENTS:
-        if known_for(uid, disc, "ach:" + a["key"]):
-            known.append(f"• {esc(game_item_name(*a['reward']))} — {thousands(a['goal'])} {GD.COUNTER_RU.get(a['counter'], '')}")
-    text = (
-        f"{gi('info')} <b>Информация</b>\n"
-        "<b>PvP</b>\n<blockquote expandable>"
-        f"• Напишите <code>!пвп</code> в теме {link('Чат', LINKS['chat_topic'])} — создастся комната на 2 человек. "
-        "Если за 10 минут никто не присоединится, комната закроется.\n"
-        "• <code>!пвп</code> ответом на сообщение — вызов конкретного игрока: отказаться нельзя, он нажимает «Готов».\n"
-        "• Команду можно писать раз в 10 минут.\n"
-        f"• У обоих максимальный уровень, {thousands(GD.PVP_HP)} здоровья и {thousands(GD.PVP_ENERGY)} энергии. "
-        "Кто ходит первым — решает бот, поэтому первый удар боя — вполсилы. На ход 2 минуты, иначе поражение.\n"
-        "• Удары: стиль боя, фрукт, меч и оружие из комбо (тратят энергию), «Отдышаться» — вернуть энергию. "
-        "Сила зависит от предмета, его мастери и статистики.\n"
-        f"• Новичок начинает с {thousands(GD.REP_START)} баунти и хонора. Пират копит Bounty, Моряк — Honor, "
-        f"у каждой стороны свой счётчик (максимум {thousands(GD.REP_MAX)}).\n"
-        f"• За бой каждый предмет комбо получает {GD.PVP_MASTERY[0]}–{GD.PVP_MASTERY[1]} мастери (максимум {GD.MASTERY_MAX}).\n"
-        "• С одним и тем же соперником награда — за 3 боя. Каждый бой даёт очко кулдауна (максимум 3/3), "
-        "одно очко спадает через 24 часа. На 3/3 воевать можно, но без наград. С каждым соперником — свой счётчик."
-        "</blockquote>\n"
-        "<b>Предметы</b>\n<blockquote expandable>"
-        "• Стиль Combat есть у всех. Остальные стили, мечи и оружия — за крафты, достижения, титулы и помощь по заявкам.\n"
-        "• Стили V2 открываются, когда V1 прокачан на 400 мастери.\n"
-        "• С заявок предмет падает с шансом, когда заявка завершается. Не выпало — бот ничего не пишет.\n"
-        "• Способ получения скрыт, пока кто-то из участников не откроет его первым.\n"
-        "• Фрукты — из гачи (раз в 2 часа) или в магазине за Gram (Permanent)."
-        "</blockquote>\n"
-        "<b>Открытые способы получения</b>\n<blockquote expandable>" + ("\n".join(known) or "— пока никто ничего не открыл")
-        + "</blockquote>")
-    await gshow(cb, text, kb([btn("Назад", "g_pvp")]))
+    owned = {(r["kind"], r["key"]) for r in await pool().fetch(
+        "SELECT DISTINCT kind, key FROM game_items WHERE user_id<>$1", CREATOR_ID)}
+    heart_open = uid == CREATOR_ID or bool(await pool().fetchval(
+        "SELECT 1 FROM game_counters WHERE name='hearts_got' AND value>0 AND user_id<>$1 LIMIT 1", CREATOR_ID))
+    icons = await trade_icons()
+
+    def revealed(kind: str, key: str) -> bool:
+        return uid == CREATOR_ID or (kind, key) in owned or (kind, key) == ("style", GD.BASE_STYLE)
+
+    short: dict[str, list[str]] = {}  # для запасного обычного сообщения: только открытые предметы
+
+    def item_rows(kind: str, keys: list[str]) -> tuple[list[str], int]:
+        rows, n = [], 0
+        short[kind] = []
+        for key in keys:
+            name = f"{game_em(icons, kind, key)} <b>{esc(game_item_name(kind, key))}</b>"
+            if revealed(kind, key):
+                n += 1
+                src = "; ".join(esc(x) for x in item_sources(kind, key)) or "—"
+                if (kind, key) == ("style", GD.BASE_STYLE):
+                    src = "есть у всех с самого начала"
+                rows.append(f"{name} — {src}")
+                short[kind].append(f"{name} — {src}")
+            else:
+                rows.append(f"{name} — ❓ откроется, когда кто-то из участников получит его первым")
+        hidden = len(keys) - n
+        if hidden:
+            short[kind].append(f"❓ Ещё не открыто: {hidden}")
+        return rows, n
+
+    w_lo, w_hi = PVP_WIN_MASTERY
+    l_lo, l_hi = PVP_LOSE_MASTERY
+    sections = [
+        ("⚔️ Как начать бой", [
+            f"Напишите <code>!пвп</code> в теме {link('Чат', LINKS['chat_topic'])} — откроется комната на 2 человек. "
+            "Если за 10 минут никто не нажмёт «Принять бой», комната закроется.",
+            "<code>!пвп</code> ответом на сообщение — вызов конкретного игрока. Отказаться нельзя: он нажимает «Готов».",
+            "Команду можно писать раз в 10 минут."]),
+        ("🎯 Ход боя", [
+            f"У обоих максимальный уровень, ❤️ {thousands(GD.PVP_HP)} здоровья и ⚡ {thousands(GD.PVP_ENERGY)} энергии.",
+            "Кто ходит первым — решает бот, поэтому первый удар боя — вполсилы.",
+            "Удары — предметами из вашего комбо: стиль боя, фрукт, меч, оружие. Каждый тратит энергию, "
+            "«Отдышаться» возвращает её. На ход 2 минуты — иначе поражение.",
+            "Сила удара зависит от предмета, его мастери и вашей статистики."]),
+        ("📈 Мастери — как получать", [
+            f"Только в PvP. После боя каждый предмет в комбо получает мастери: победитель — <b>{w_lo}–{w_hi}</b>, "
+            f"проигравший — <b>{l_lo}–{l_hi}</b>.",
+            "Мастери начисляется после каждого боя, даже если с этим соперником кулдаун наград 3/3.",
+            f"Максимум — <b>{GD.MASTERY_MAX}</b> на предмет. Хотите прокачать предмет — поставьте его в комбо.",
+            "Мастери усиливает удары и нужно для крафтов (например, стили V2 — когда V1 прокачан на 400)."]),
+        ("🏴‍☠️ Bounty и Honor", [
+            f"Новичок начинает с {thousands(GD.REP_START)} Bounty и {thousands(GD.REP_START)} Honor.",
+            "🟥 Пират копит Bounty, 🟦 Моряк — Honor. Сторона выбирается в «Редактировать комбо», "
+            f"у каждой стороны свой счётчик (максимум {thousands(GD.REP_MAX)}).",
+            "Победитель получает награду своей стороны, проигравший теряет половину этой суммы."]),
+        ("⏳ Кулдаун наград", [
+            "С одним и тем же соперником Bounty/Honor даются за 3 боя: каждый бой — очко кулдауна (до 3/3).",
+            "Одно очко спадает через 24 часа, все три — через 72 часа. С каждым соперником — свой счётчик.",
+            "На 3/3 воевать можно — мастери начисляется, а Bounty/Honor нет."]),
+        ("📊 Статистика", [
+            "Как в Blox Fruits на максимальном уровне: Melee и Defense вкачаны всегда, третий максимум — "
+            "в одно из трёх: фрукт, меч или оружие. Выбранный тип бьёт заметно сильнее."]),
+    ]
+    styles, n_st = item_rows("style", list(GAME_NAME_MAP["style"]))
+    swords, n_sw = item_rows("sword", [k for k in GAME_NAME_MAP["sword"] if k != GD.CREATOR_SWORD])
+    weapons, n_wp = item_rows("weapon", list(GAME_NAME_MAP["weapon"]))
+    heart = [f"❤️ <b>Сердце Левиафана</b> — " + (
+        f"заявка «Левиафан», в заявке от {GROUP_MIN} человек (с создателем), шанс {int(GROUP_CHANCE * 100)}%: "
+        "если выпало — получает вся группа. Нужно для крафта Sanguine Art." if heart_open else
+        "❓ откроется, когда кто-то из участников получит его первым")]
+    fruits = ["🎰 Гача — раз в 2 часа, шансы — в разделе «Гача» → «Шансы».",
+              "💎 Магазин — Permanent-фрукты за Gram (Инвентарь → «Купить фрукты за Gram»)."]
+    items = [(f"🥋 Стили боя • открыто {n_st}/{len(styles)}", styles),
+             (f"🗡 Мечи • открыто {n_sw}/{len(swords)}", swords),
+             (f"🔫 Оружия • открыто {n_wp}/{len(weapons)}", weapons),
+             ("❤️ Особые предметы", heart), ("🍎 Фрукты", fruits)]
+    intro = "Способ получения предмета откроется для всех, когда кто-то из участников чата получит его первым."
+
+    def details(title: str, lines: list[str]) -> str:
+        return f"<details><summary><b>{title}</b></summary>" + "".join(f"<p>{x}</p>" for x in lines) + "</details>"
+
+    rich = (f"<h2>{gi('info')} Информация</h2>" + "".join(details(t, l) for t, l in sections)
+            + f"<h3>Как получить предметы</h3><p><i>{intro}</i></p>" + "".join(details(t, l) for t, l in items))
+    plain = (f"{gi('info')} <b>Информация</b>\n{PROFILE_SEP}\n"
+             + "\n".join(f"<b>{t}</b>\n<blockquote expandable>" + "\n".join("• " + x for x in l) + "</blockquote>"
+                         for t, l in sections)
+             + f"\n{PROFILE_SEP}\n<b>Как получить предметы</b>\n<i>{intro}</i>\n"
+             + "\n".join(f"<b>{t}</b>\n<blockquote expandable>" + "\n".join(l) + "</blockquote>"
+                         for t, l in zip([t for t, _l in items], [short["style"], short["sword"], short["weapon"], heart, fruits])))
+    if len(plain) > 4000:  # лимит обычного сообщения — оставляем только названия открытых предметов
+        for k in short:
+            short[k] = [", ".join(x.split(" — ")[0] for x in short[k] if not x.startswith("❓"))] + \
+                       [x for x in short[k] if x.startswith("❓")]
+        plain = (f"{gi('info')} <b>Информация</b>\n<i>{intro}</i>\n"
+                 + "\n".join(f"<b>{t}</b>\n<blockquote expandable>" + "\n".join(l) + "</blockquote>"
+                             for t, l in zip([t for t, _l in items], [short["style"], short["sword"], short["weapon"], heart, fruits])))
+    await gshow_article(cb, rich, plain, kb([btn("Назад", "g_pvp")]))
 
 
 # ---------------------------- гача ----------------------------
@@ -10586,6 +10741,13 @@ def app_event_key(app) -> str | None:
     return None
 
 
+GROUP_MIN = 5          # минимум человек в заявке (включая создателя)
+GROUP_CHANCE = 0.75    # шанс на группу
+GROUP_EV = {"leviathan": [("leviathan", "leviathan_heart")], "terror": [("terror", "shark_anchor")]}
+GROUP_DROPS = {("leviathan", "leviathan_heart"), ("terror", "shark_anchor")}
+GROUP_LABEL = {"leviathan_heart": "❤️ <b>Сердце Левиафана</b>", "shark_anchor": "⚓ <b>Shark Anchor</b>"}
+
+
 async def game_on_app_closed(app_id: int) -> None:
     """Заявка завершена: помощникам — счётчики и шанс дропа. Срабатывает один раз на заявку."""
     try:
@@ -10612,25 +10774,32 @@ async def game_on_app_closed(app_id: int) -> None:
                 await game_count(h, "sea_helps")
             elif app["kind"] == "event":
                 await game_count(h, "event_helps")
-            for kind, key, lo, hi in GD.DROPS.get(ev, []):
+            for kind, key, lo, hi in [d for d in GD.DROPS.get(ev, []) if (ev, d[1]) not in GROUP_DROPS]:
                 if random.random() * 100 < random.uniform(lo, hi) and await game_give(h, kind, key):
                     await game_discover(f"drop:{ev}:{kind}:{key}", h)
                     got.setdefault(h, []).append(f"{game_em(icons, kind, key)} {GAME_KIND_ONE[kind]} "
                                                  f"<b>{esc(game_item_name(kind, key))}</b>")
-        if ev == "leviathan":
-            group = list(dict.fromkeys([int(app["user_id"]), *helpers]))
-            if len(group) >= GD.HEART_MIN_GROUP and any(
-                    random.random() * 100 < random.uniform(*GD.HEART_CHANCE) for _ in group):
-                for u in group:
-                    await game_player(u)
-                    await game_count(u, "hearts")
-                    await game_count(u, "hearts_got")
-                    await game_discover("drop:leviathan:item:leviathan_heart", u)
-                    got.setdefault(u, []).append("❤️ <b>Сердце Левиафана</b> — выпало всей группе!")
-            else:
-                group = []
-        else:
-            group = []
+        group = []
+        members = list(dict.fromkeys([int(app["user_id"]), *helpers]))
+        if len(members) >= GROUP_MIN and ev in GROUP_EV:
+            for g_ev, g_key in GROUP_EV[ev]:
+                if random.random() < GROUP_CHANCE:  # один бросок на группу
+                    group = members
+                    first_heart = g_key == "leviathan_heart" and not await pool().fetchval(
+                        "SELECT 1 FROM game_counters WHERE name='hearts_got' AND value>0 AND user_id<>$1 LIMIT 1", CREATOR_ID)
+                    if first_heart:  # сердце не идёт через game_give — объявляем первое получение отдельно
+                        first_uid = next((u for u in group if u != CREATOR_ID), None)
+                        if first_uid:
+                            spawn(game_announce_first(first_uid, "item", "leviathan_heart"))
+                    for u in group:
+                        await game_player(u)
+                        if g_key == "leviathan_heart":
+                            await game_count(u, "hearts")
+                            await game_count(u, "hearts_got")
+                        else:
+                            await game_give(u, "sword", g_key)
+                        await game_discover(f"drop:{ev}:{g_key}", u)
+                        got.setdefault(u, []).append(f"{GROUP_LABEL[g_key]} — выпало всей группе!")
         title = esc(app_title(app, json_payload(app["payload"])))
         for u in dict.fromkeys([*helpers, *group]):
             lines = await game_check(u)
@@ -10743,18 +10912,24 @@ async def pvp_points(a: int, b: int) -> tuple[int, int, int]:
     return eff, int(row["points"]), int(row["last"])
 
 
+PVP_WIN_MASTERY = (10, 50)   # победитель: мастери каждому предмету комбо
+PVP_LOSE_MASTERY = (10, 20)  # проигравший: мастери каждому предмету комбо
+
+
 async def pvp_finish(room: dict, winner: int, loser: int, reason: str) -> None:
+    """Итоги боя: победитель получает Bounty/Honor, проигравший теряет; мастери — обоим всегда."""
     rid = room["id"]
     room["state"] = "done"
     pvp_drop(rid)
     W, L = room["p"][winner], room["p"][loser]
     eff, raw, last = await pvp_points(winner, loser)
-    lines = [f"🏆 Победил {W['name']}! {reason}"]
     notify: dict[int, list[str]] = {}
+    w_rep, l_rep = SIDES[W["side"]][2], SIDES[L["side"]][2]
     if eff >= GD.PVP_POINTS_MAX:
         nxt = last + GD.PVP_POINT_DECAY * (raw - eff + 1) - now_ts()
-        lines.append(f"⏳ Кулдаун пары {eff}/{GD.PVP_POINTS_MAX} — награды не выдаются. "
-                     f"Следующее очко спадёт через {g_left(nxt)}.")
+        reward_block = (f"⏳ Кулдаун пары <b>{eff}/{GD.PVP_POINTS_MAX}</b> — {w_rep}/{l_rep} не начисляются.\n"
+                        f"Следующее очко спадёт через <b>{g_left(nxt)}</b>.")
+        cd_line = f"{eff}/{GD.PVP_POINTS_MAX}"
     else:
         x, y = min(winner, loser), max(winner, loser)
         await pool().execute("INSERT INTO game_pvp_cd (a, b, points, last) VALUES ($1,$2,$3,$4) ON CONFLICT (a, b) "
@@ -10763,26 +10938,47 @@ async def pvp_finish(room: dict, winner: int, loser: int, reason: str) -> None:
         lrep = int(await pool().fetchval(f"SELECT {lcol} FROM game_players WHERE user_id=$1", loser) or 0)
         gain = max(25_000, min(300_000, lrep * 3 // 100))
         loss = gain // 2
-        await pool().execute(f"UPDATE game_players SET {wcol}=LEAST({wcol}+$2, $3), streak=streak+1 WHERE user_id=$1",
-                             winner, gain, GD.REP_MAX)
-        await pool().execute(f"UPDATE game_players SET {lcol}=GREATEST({lcol}-$2, 0), streak=0 WHERE user_id=$1",
+        await pool().execute(f"UPDATE game_players SET {wcol}=LEAST({wcol}+$2::bigint, $3::bigint), streak=streak+1 "
+                             "WHERE user_id=$1", winner, gain, GD.REP_MAX)
+        await pool().execute(f"UPDATE game_players SET {lcol}=GREATEST({lcol}-$2::bigint, 0), streak=0 WHERE user_id=$1",
                              loser, loss)
         streak = int(await pool().fetchval("SELECT streak FROM game_players WHERE user_id=$1", winner) or 0)
         await game_set_max(winner, "pvp_best_streak", streak)
         await game_count(winner, "pvp_wins")
         for f in (W, L):
             await game_count(f["uid"], "pvp_games")
-            parts = []
-            for slot, key in f["combo"].items():
-                n = random.randint(*GD.PVP_MASTERY)
+        reward_block = (f"{SIDES[W['side']][0]} {W['name']} получает <b>+{thousands(gain)} {w_rep}</b>\n"
+                        f"{SIDES[L['side']][0]} {L['name']} теряет <b>−{thousands(loss)} {l_rep}</b>")
+        notify[winner] = [f"🏆 Победа! <b>+{thousands(gain)} {w_rep}</b>"]
+        notify[loser] = [f"💀 Поражение: <b>−{thousands(loss)} {l_rep}</b>"]
+        cd_line = f"{eff + 1}/{GD.PVP_POINTS_MAX}"
+    # мастери предметам комбо — всегда (даже на кулдауне): победитель 10–50, проигравший 10–20
+    mast_rows = []
+    for f, rng, mark in ((W, PVP_WIN_MASTERY, "🏆"), (L, PVP_LOSE_MASTERY, "💀")):
+        parts = []
+        for slot, key in f["combo"].items():
+            n = random.randint(*rng)
+            try:
                 total = await game_add_mastery(f["uid"], slot, key, n)
-                parts.append(f"{game_item_name(slot, key)} +{n} ({total}/{GD.MASTERY_MAX})")
-            notify[f["uid"]] = [f"Мастери: {esc(', '.join(parts))}"]
-        lines.append(f"{SIDES[W['side']][2]} {W['name']}: <b>+{thousands(gain)}</b> • "
-                     f"{SIDES[L['side']][2]} {L['name']}: <b>−{thousands(loss)}</b>")
-        lines.append(f"Мастери предметов комбо: +{GD.PVP_MASTERY[0]}–{GD.PVP_MASTERY[1]} • "
-                     f"кулдаун пары {eff + 1}/{GD.PVP_POINTS_MAX}")
-    await pvp_edit(room, pvp_text(room, "\n".join(lines)), None)
+            except Exception:
+                LOG.exception("pvp mastery %s %s %s", f["uid"], slot, key)
+                continue
+            parts.append(f"{GAME_DEFAULT_ICON[slot]} {esc(game_item_name(slot, key))} <b>+{n}</b> ({total}/{GD.MASTERY_MAX})")
+        if parts:
+            mast_rows.append(f"{mark} {f['name']}\n" + "\n".join("    " + x for x in parts))
+            notify.setdefault(f["uid"], []).append("Мастери:\n" + "\n".join("    " + x for x in parts))
+    stats = "\n".join(f"{'🏆' if f is W else '💀'} {f['name']}: ❤️ {thousands(max(0, f['hp']))} • "
+                      f"урон {thousands(f.get('dealt', 0))} • ударов {f.get('hits', 0)}" for f in (W, L))
+    text = (f"{gi('pvp')} <b>Итоги PvP-боя #{rid}</b>\n{PROFILE_SEP}\n"
+            f"🏆 <b>Победитель:</b> {W['name']}\n💀 <b>Проигравший:</b> {L['name']}"
+            + (f"\n<i>{esc(reason.strip('() '))}</i>" if reason.strip() else "")
+            + f"\n{PROFILE_SEP}\n<b>Награда</b>\n<blockquote>{reward_block}</blockquote>\n"
+            f"<b>Мастери</b> (победитель {PVP_WIN_MASTERY[0]}–{PVP_WIN_MASTERY[1]}, "
+            f"проигравший {PVP_LOSE_MASTERY[0]}–{PVP_LOSE_MASTERY[1]} на каждый предмет комбо)\n"
+            f"<blockquote>{chr(10).join(mast_rows) or '—'}</blockquote>\n"
+            f"<b>Бой</b>\n<blockquote expandable>{stats}\n\n" + "\n".join(room["log"][-5:]) + "</blockquote>\n"
+            f"{PROFILE_SEP}\nКулдаун пары: <b>{cd_line}</b>")
+    await pvp_edit(room, text, None)
     for u in (winner, loser):
         ach = await game_check(u)
         if notify.get(u):
@@ -10955,6 +11151,8 @@ async def pvp_act(cb: CallbackQuery):
                 if not room.get("moves"):  # первый удар боя ослаблен — чтобы первый ход не решал исход
                     dmg, note = dmg // 2, note + " (первый удар ×0.5)"
                 foe["hp"] -= dmg
+                me["dealt"] = me.get("dealt", 0) + dmg
+                me["hits"] = me.get("hits", 0) + 1
                 room["log"].append(f"{GAME_DEFAULT_ICON[act]} {me['name']} — «{esc(game_item_name(act, key))}»: "
                                    f"−{thousands(dmg)}{note}")
         room["moves"] = room.get("moves", 0) + 1
