@@ -180,7 +180,8 @@ body.noanim *,body.noanim *::before,body.noanim *::after{animation:none!importan
 <div id="view" class="hide"></div><div id="form" class="hide"></div>
 <script>
 const tg=window.Telegram.WebApp;tg.ready();tg.expand();try{tg.setHeaderColor('#000000');tg.setBackgroundColor('#000000')}catch(e){}
-const H={'X-Init-Data':tg.initData};
+/* данные Telegram: из WebApp, а если пусто — из адреса страницы (#tgWebAppData=...) */
+function initData(){if(tg.initData)return tg.initData;const m=(location.hash||'').match(/tgWebAppData=([^&]+)/);return m?decodeURIComponent(m[1]):''}
 const RAR={mythical:{n:'Mythical',c:['#6b0f1a','#ff3b5c','#ffd0d8']},permanent:{n:'Permanent',c:['#7a5a00','#f5c542','#fff3b0']},legendary:{n:'Legendary',c:['#8a1f5a','#ff6ec7','#ffd1ef']},rare:{n:'Rare / Epic',c:['#3b1d7a','#9d5cff','#e3d4ff']},uncommon:{n:'Uncommon',c:['#124a80','#3da5ff','#cfe7ff']},common:{n:'Common',c:['#3a3a3f','#8e8e93','#e5e5ea']},'':{n:'',c:['#2c2c2e','#6e6e73','#c7c7cc']}};
 const ORDER=['permanent','mythical','legendary','rare','uncommon','common',''];
 const RANK=Object.fromEntries(ORDER.map((k,i)=>[k,i]));
@@ -196,14 +197,14 @@ const BASE_KEYS=['hero','thumbs','listphoto','order','hide'];
 const CP=v=>JSON.parse(JSON.stringify(v));
 /* макет категории: свой, если сохранён, иначе общий */
 function layFor(cat){const b=LAY||{},o=(b.cats&&b.cats[cat])||{},r={};BASE_KEYS.forEach(k=>r[k]=CP(o[k]!==undefined?o[k]:b[k]));return r}
-const api=async(u,o={})=>{const r=await fetch(u,{...o,headers:{...H,...(o.headers||{})}});if(!r.ok){const t=await r.text();throw new Error(r.status==403?(t=='off'?'Вики сейчас выключена':t=='rights'?'Нет прав':'Нет доступа'):t||'Ошибка')}return r.json()};
+const api=async(u,o={})=>{const d=initData();const r=await fetch(u.includes('?')?u:u+'?d='+encodeURIComponent(d),{...o,headers:{'X-Init-Data':d,...(o.headers||{})}});if(!r.ok){const t=await r.text();throw new Error(r.status==403?(t=='off'?'Вики сейчас выключена':t=='rights'?'Нет прав':!initData()?'Telegram не передал данные. Закройте приложение и откройте его снова кнопкой «Вики» в боте.':'Нет доступа'):t||'Ошибка')}return r.json()};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const mu=id=>`/api/media/${encodeURIComponent(id)}?d=${encodeURIComponent(tg.initData)}`;
+const mu=id=>`/api/media/${encodeURIComponent(id)}?d=${encodeURIComponent(initData())}`;
 const norm=s=>(s||'').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}\s]/gu,' ').replace(/\s+/g,' ').trim();
 const isImg=m=>m&&(m.t=='photo'||m.t=='image');
-const skinUrl=id=>`/api/skin/${encodeURIComponent(id)}?d=${encodeURIComponent(tg.initData)}`;
+const skinUrl=id=>`/api/skin/${encodeURIComponent(id)}?d=${encodeURIComponent(initData())}`;
 function openLb(inner){const lb=document.createElement('div');lb.className='lb';lb.innerHTML=inner+'<button class="gbtn x">✕</button>';lb.onclick=ev=>{if(ev.target===lb||ev.target.closest('.x'))lb.remove()};document.body.appendChild(lb)}
-const tu=id=>`/api/thumb/${encodeURIComponent(id)}?d=${encodeURIComponent(tg.initData)}`;
+const tu=id=>`/api/thumb/${encodeURIComponent(id)}?d=${encodeURIComponent(initData())}`;
 const ldi=(id,extra='')=>`<img class="ld" src="${tu(id)}" loading="lazy" onload="this.classList.add('ok')"${extra}>`;
 function face(m,ctl){
  if(!m)return '<div class="face">✦</div><div class="face back"></div>';
