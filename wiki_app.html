@@ -33,7 +33,7 @@ body.scr .ring,body.scr .rp{animation-play-state:paused}
 .tabs{display:flex;align-items:center;gap:8px;min-width:0}
 .mbtn{flex:none;width:44px;height:36px;border:0;border-radius:999px;background:rgb(255 255 255/0);box-shadow:var(--gvol-s);display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;transition:transform .49s var(--spring)}
 .mbtn:active{transform:scale(.9)}.mbtn i{display:block;width:18px;height:2px;border-radius:2px;background:var(--label)}
-.chips{position:relative;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;flex:1;min-width:0}.chips::-webkit-scrollbar{display:none}
+.chips{position:relative;display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;flex:1;min-width:0}.chips::-webkit-scrollbar{display:none}
 .chip{position:relative;z-index:1;flex:none;height:36px;padding:0 14px;display:grid;place-items:center;border-radius:999px;color:var(--l2);font-size:15px;font-weight:500;cursor:pointer;transition:color .3s;white-space:nowrap}
 .chip.on{color:var(--label);font-weight:600}.chip:active{transform:scale(.94)}
 .pill{position:absolute;left:0;top:0;height:36px;border-radius:999px;background:rgb(255 255 255/.05);transition:transform .49s var(--spring),width .49s var(--spring);box-shadow:var(--gvol-s);will-change:transform,width}
@@ -169,7 +169,10 @@ body.noanim *,body.noanim *::before,body.noanim *::after{animation:none!importan
 .sw[aria-checked="true"]{background:linear-gradient(180deg,#3fe07a,#25b957)}
 
 /* ===== Modrit-стиль: поиск закреплён сверху, категории прокручиваются, предметы — капсулы ===== */
-#dock.dock{position:sticky;top:calc(env(safe-area-inset-top) + 6px);left:auto;right:auto;bottom:auto;margin:6px 12px 10px;z-index:30;border-radius:28px;padding:10px 12px}
+#dock.dock{position:sticky;top:calc(env(safe-area-inset-top) + 6px);left:auto;right:auto;bottom:auto;margin:6px 12px 10px;z-index:30;border-radius:999px;padding:6px 6px;display:block}
+#dock .tabs{display:flex;align-items:center;gap:8px;min-width:0}
+#dock .srch{flex:0 0 44%;width:auto;height:40px;text-align:center}
+#dock .chips{flex:1;min-width:0;gap:6px}
 .caps{display:grid;gap:10px;margin:4px 0 0}
 .cap{position:relative;left:auto;right:auto;top:auto;bottom:auto;display:flex;align-items:center;gap:12px;padding:8px 18px 8px 8px;border-radius:999px;cursor:pointer;animation:rise .5s var(--spring) both;animation-delay:calc(var(--i,0) * 25ms)}
 .cap:active{transform:scale(.985)}
@@ -179,13 +182,10 @@ body.noanim *,body.noanim *::before,body.noanim *::after{animation:none!importan
 .cic{display:grid;gap:8px;padding:8px}.cic div{display:grid;grid-template-columns:1fr 84px;gap:8px;align-items:center}.cic input{text-align:center}
 </style></head><body>
 <div class="edge"></div>
-<div id="home"><div class="hdr"><h1>Wiki<small>DuoSup • Blox Fruits</small></h1><button class="gear gbtn" id="gear" aria-label="Настройки">⚙</button></div><div class="list" id="list"></div></div>
-<div class="glass dock" id="dock">
-  <input class="srch" id="q" placeholder="Поиск" autocomplete="off">
-  <button class="gbtn pri hide" id="add">＋ Добавить запись</button>
-  <div class="tabs"><button class="mbtn" id="menu" aria-label="Категории"><i></i><i></i><i></i></button><div class="chips" id="chips"></div></div>
-</div>
-
+<div id="home"><div class="hdr"><h1>Wiki<small>DuoSup • Blox Fruits</small></h1><button class="gear gbtn" id="gear" aria-label="Настройки">⚙</button></div>
+<div class="glass dock" id="dock"><div class="tabs"><button class="mbtn" id="menu" aria-label="Категории"><i></i><i></i><i></i></button><input class="srch" id="q" placeholder="Поиск" autocomplete="off"><div class="chips" id="chips"></div></div></div>
+<button class="gbtn pri hide" id="add" style="margin:10px 16px 0;width:calc(100% - 32px)">＋ Добавить запись</button>
+<div class="list" id="list"></div></div>
 <div class="sheet hide" id="setsheet"><div class="scrim" id="setscrim"></div><div class="glass sbox" id="setbox"><div class="si-h">Настройки</div><div class="srow2"><span>Liquid glass</span><button class="sw" id="lgsw" role="switch" aria-checked="true" aria-label="Liquid glass"><i></i></button></div><div class="srow2"><span>Анимации</span><button class="sw" id="answ" role="switch" aria-checked="true" aria-label="Анимации"><i></i></button></div><div class="srow2"><span>Переворот фото у края</span><button class="sw" id="flsw" role="switch" aria-checked="true" aria-label="Переворот"><i></i></button></div><div class="srow2"><span>FPS</span><span id="fps" style="color:var(--l2);font-variant-numeric:tabular-nums">—</span></div>
     <p class="sub" style="padding:6px 16px 10px">Без Liquid glass панели и карточки становятся матовыми с обычной рамкой.</p></div></div><div class="sheet hide" id="sheet"><div class="scrim" id="scrim"></div><div class="glass sbox" id="sbox"><div id="sitems"></div><div id="ncbox" class="hide" style="padding:8px 8px 4px"><button class="gbtn" id="nc_open" style="width:100%">＋ Создать категорию</button><div id="nc_form" class="hide" style="margin-top:8px;display:grid;gap:8px"><input class="f" id="nc_name" placeholder="Название категории" maxlength="30"><button class="gbtn pri" id="nc_ok" style="width:100%">Создать</button></div><button class="gbtn" id="ci_open" style="width:100%;margin-top:8px">🎨 Иконки категорий</button><div id="ci_form" class="glass cic hide" style="margin-top:8px"></div></div></div></div>
 <div id="view" class="hide"></div><div id="form" class="hide"></div>
@@ -203,7 +203,7 @@ const GOLD=['#6b4300','#ffd34d','#fff6c2'];
 const isGold=c=>/гемпас|gamepass|game ?pass|драгон|dragon/i.test(c||'');
 const gs=(r,cat)=>{const c=isGold(cat)?GOLD:(RAR[r]||RAR['']).c;return `--c1:${c[0]};--c2:${c[1]};--c3:${c[2]}`};
 const rp=(r,cat)=>(r&&RAR[r])?`<span class="rp${isGold(cat)?' gold':''}" style="${gs(r,cat)}">${RAR[r].n}</span>`:'';
-let ETAB='normal',DATA=null,CAT='Все',OPEN=null,LAY=null,WL=null,LE=false,E=null,CUR='home',FZ=null;
+let MENU=true,ETAB='normal',DATA=null,CAT='Все',OPEN=null,LAY=null,WL=null,LE=false,E=null,CUR='home',FZ=null;
 const $=id=>document.getElementById(id);
 const BASE_KEYS=['hero','thumbs','listphoto','order','hide'];
 const CP=v=>JSON.parse(JSON.stringify(v));
@@ -240,10 +240,10 @@ tg.BackButton.onClick(()=>{tg.MainButton.hide();if(!$('form').classList.contains
 function movePill(){const on=document.querySelector('#chips .chip.on'),p=$('pill');if(!on||!p)return;p.style.width=on.offsetWidth+'px';p.style.transform=`translateX(${on.offsetLeft}px)`}
 function renderTabs(){const cats=['Все',...new Set([...DATA.items.map(i=>i.c),...(DATA.custom||[])])];
  $('ncbox').classList.toggle('hide',!DATA.edit);
- $('chips').innerHTML='<span class="pill" id="pill"></span>'+cats.map(c=>`<span class="chip ${c==CAT?'on':''}" data-c="${esc(c)}">${c=='Все'?'':esc(catIcon(c))+' '}${esc(c)}</span>`).join('');
+ $('chips').innerHTML='<span class="pill" id="pill"></span><span class="chip" data-c="__menu">🏠</span>'+cats.map(c=>`<span class="chip ${c==CAT?'on':''}" data-c="${esc(c)}">${esc(c=='Все'?'✦':catIcon(c))} ${esc(c)}</span>`).join('');
  $('sitems').innerHTML=cats.map(c=>`<div class="si ${c==CAT?'on':''}" data-c="${esc(c)}"><span>${esc(c)}</span><span style="color:var(--l3)">${c=='Все'?DATA.items.length:DATA.items.filter(i=>i.c==c).length}</span></div>`).join('');
  requestAnimationFrame(movePill)}
-function setCat(c){CAT=c;document.querySelectorAll('#chips .chip').forEach(x=>x.classList.toggle('on',x.dataset.c==c));document.querySelectorAll('#sitems .si').forEach(x=>x.classList.toggle('on',x.dataset.c==c));movePill();renderList()}
+function setCat(c){if(c=='__menu'){MENU=true;renderList();return}CAT=c;MENU=false;document.querySelectorAll('#chips .chip').forEach(x=>x.classList.toggle('on',x.dataset.c==c));document.querySelectorAll('#sitems .si').forEach(x=>x.classList.toggle('on',x.dataset.c==c));movePill();renderList()}
 $('chips').onclick=e=>{const c=e.target.closest('.chip');if(c)setCat(c.dataset.c)};
 $('menu').onclick=()=>$('sheet').classList.remove('hide');
 $('scrim').onclick=()=>$('sheet').classList.add('hide');
@@ -265,10 +265,14 @@ const STOCK=['Meme-Meme','Dragon','Control','Kitsune','Yeti','Magnet','Leopard',
 const STOCK_IDX=Object.fromEntries(STOCK.map((n,i)=>[norm(n),i]));STOCK_IDX[norm('Tiger')]=STOCK_IDX[norm('Leopard')];
 function stockIdx(i){const k=norm(i.t);if(k in STOCK_IDX)return STOCK_IDX[k];const a=i.a.map(norm).find(x=>x in STOCK_IDX);return a!==undefined?STOCK_IDX[a]:1000}
 function catIcon(c){return (DATA.caticons||{})[c]||'✦'}
-function renderList(){const q=norm($('q').value);
+function renderList(){
+ if(MENU){$('list').innerHTML='<div class="empty">Выберите категорию или начните поиск</div>';return}
+ const q=norm($('q').value);
  const it=DATA.items.filter(i=>(CAT=='Все'||i.c==CAT)&&(!q||norm(i.t).includes(q)||i.a.some(a=>norm(a).includes(q))))
   .sort((a,b)=>(stockIdx(a)-stockIdx(b))||((RANK[a.r||'']??6)-(RANK[b.r||'']??6))||(num(b.pr)-num(a.pr))||a.t.localeCompare(b.t,'ru'));
- $('list').innerHTML=it.length?'<div class="caps">'+it.map((i,n)=>`<div class="glass cap" style="--i:${n};${gs(i.r,i.c)}" data-id="${i.id}"><span class="ci">${esc(catIcon(i.c))}</span><div class="rt"><b>${esc(i.t)}</b><small>${esc(i.c)}</small></div>${rp(i.r,i.c)}</div>`).join('')+'</div>':'<div class="empty">Ничего не найдено</div>'}
+ $('list').innerHTML=it.length?'<div class="grp">'+it.map((i,n)=>`<div class="row" style="--i:${n};${gs(i.r,i.c)}" data-id="${i.id}">`+
+  (layFor(i.c).listphoto?`<div class="ring"><div class="th"><div class="flipper">${face(i.p?{t:'photo',id:i.p}:null)}</div></div></div>`:'')+
+  `<div class="rt"><b>${esc(i.t)}</b><small>${esc(i.c)}</small></div>${rp(i.r,i.c)}</div>`).join('')+'</div>':'<div class="empty">Ничего не найдено</div>'}
 function edgeNear(e,box){const r=box.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;return x<=5||y<=5||r.width-x<=5||r.height-y<=5}
 function flipZone(e,sel){if(document.body.classList.contains('noflip')){FZ=null;return}const z=e.target.closest(sel);if(FZ&&FZ!==z)FZ.querySelector('.flipper')?.classList.remove('flip');
  if(z)z.querySelector('.flipper')?.classList.toggle('flip',edgeNear(e,z));FZ=z}
@@ -276,8 +280,8 @@ $('list').addEventListener('pointermove',e=>flipZone(e,'.th'));
 $('list').addEventListener('pointerleave',()=>{FZ&&FZ.querySelector('.flipper')?.classList.remove('flip');FZ=null});
 $('view').addEventListener('pointermove',e=>{if(!SW||SW.lock!='x')flipZone(e,'.slide')});
 $('view').addEventListener('pointerleave',()=>{FZ&&FZ.querySelector('.flipper')?.classList.remove('flip');FZ=null});
-$('q').oninput=renderList;
-$('list').onclick=e=>{const r=e.target.closest('.cap');if(r)openEntry(+r.dataset.id)};
+$('q').oninput=()=>{MENU=!$('q').value.trim()&&MENU;renderList()};
+$('list').onclick=e=>{const r=e.target.closest('.row');if(r)openEntry(+r.dataset.id)};
 /* ----- карточка предмета ----- */
 const NAMES={description:'Описание',obtain:'Как получить',stats:'Характеристика',notes:'Примечания',skills:'Скиллы'};
 let SW=null;
