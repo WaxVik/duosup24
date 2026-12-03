@@ -167,6 +167,16 @@ body.noanim *,body.noanim *::before,body.noanim *::after{animation:none!importan
 .sw:active i{width:34px}
 .sw[aria-checked="true"]:active i{transform:translateX(14px)}
 .sw[aria-checked="true"]{background:linear-gradient(180deg,#3fe07a,#25b957)}
+
+/* ===== Modrit-стиль: поиск закреплён сверху, категории прокручиваются, предметы — капсулы ===== */
+#dock.dock{position:sticky;top:calc(env(safe-area-inset-top) + 6px);left:auto;right:auto;bottom:auto;margin:6px 12px 10px;z-index:30;border-radius:28px;padding:10px 12px}
+.caps{display:grid;gap:10px;margin:4px 0 0}
+.cap{position:relative;left:auto;right:auto;top:auto;bottom:auto;display:flex;align-items:center;gap:12px;padding:8px 18px 8px 8px;border-radius:999px;cursor:pointer;animation:rise .5s var(--spring) both;animation-delay:calc(var(--i,0) * 25ms)}
+.cap:active{transform:scale(.985)}
+.ci{flex:none;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-size:22px;background:#ffffff14;box-shadow:inset 0 1px 0 #ffffff50,inset 0 -6px 12px -6px #0000005c}
+.cap .rt b{font-size:17px}.cap .rt small{font-size:12px}
+.fi{width:16px;height:16px;vertical-align:-3px;margin:0 2px}
+.cic{display:grid;gap:8px;padding:8px}.cic div{display:grid;grid-template-columns:1fr 84px;gap:8px;align-items:center}.cic input{text-align:center}
 </style></head><body>
 <div class="edge"></div>
 <div id="home"><div class="hdr"><h1>Wiki<small>DuoSup • Blox Fruits</small></h1><button class="gear gbtn" id="gear" aria-label="Настройки">⚙</button></div><div class="list" id="list"></div></div>
@@ -175,13 +185,15 @@ body.noanim *,body.noanim *::before,body.noanim *::after{animation:none!importan
   <button class="gbtn pri hide" id="add">＋ Добавить запись</button>
   <div class="tabs"><button class="mbtn" id="menu" aria-label="Категории"><i></i><i></i><i></i></button><div class="chips" id="chips"></div></div>
 </div>
+
 <div class="sheet hide" id="setsheet"><div class="scrim" id="setscrim"></div><div class="glass sbox" id="setbox"><div class="si-h">Настройки</div><div class="srow2"><span>Liquid glass</span><button class="sw" id="lgsw" role="switch" aria-checked="true" aria-label="Liquid glass"><i></i></button></div><div class="srow2"><span>Анимации</span><button class="sw" id="answ" role="switch" aria-checked="true" aria-label="Анимации"><i></i></button></div><div class="srow2"><span>Переворот фото у края</span><button class="sw" id="flsw" role="switch" aria-checked="true" aria-label="Переворот"><i></i></button></div><div class="srow2"><span>FPS</span><span id="fps" style="color:var(--l2);font-variant-numeric:tabular-nums">—</span></div>
-    <p class="sub" style="padding:6px 16px 10px">Без Liquid glass панели и карточки становятся матовыми с обычной рамкой.</p></div></div><div class="sheet hide" id="sheet"><div class="scrim" id="scrim"></div><div class="glass sbox" id="sbox"><div id="sitems"></div><div id="ncbox" class="hide" style="padding:8px 8px 4px"><button class="gbtn" id="nc_open" style="width:100%">＋ Создать категорию</button><div id="nc_form" class="hide" style="margin-top:8px;display:grid;gap:8px"><input class="f" id="nc_name" placeholder="Название категории" maxlength="30"><button class="gbtn pri" id="nc_ok" style="width:100%">Создать</button></div></div></div></div>
+    <p class="sub" style="padding:6px 16px 10px">Без Liquid glass панели и карточки становятся матовыми с обычной рамкой.</p></div></div><div class="sheet hide" id="sheet"><div class="scrim" id="scrim"></div><div class="glass sbox" id="sbox"><div id="sitems"></div><div id="ncbox" class="hide" style="padding:8px 8px 4px"><button class="gbtn" id="nc_open" style="width:100%">＋ Создать категорию</button><div id="nc_form" class="hide" style="margin-top:8px;display:grid;gap:8px"><input class="f" id="nc_name" placeholder="Название категории" maxlength="30"><button class="gbtn pri" id="nc_ok" style="width:100%">Создать</button></div><button class="gbtn" id="ci_open" style="width:100%;margin-top:8px">🎨 Иконки категорий</button><div id="ci_form" class="glass cic hide" style="margin-top:8px"></div></div></div></div>
 <div id="view" class="hide"></div><div id="form" class="hide"></div>
 <script>
 const tg=window.Telegram.WebApp;tg.ready();tg.expand();try{tg.setHeaderColor('#000000');tg.setBackgroundColor('#000000')}catch(e){}
 /* данные Telegram: из WebApp, а если пусто — из адреса страницы (#tgWebAppData=...) */
 function initData(){if(tg.initData)return tg.initData;const m=(location.hash||'').match(/tgWebAppData=([^&]+)/);return m?decodeURIComponent(m[1]):''}
+const FRAG_ICON='data:image/webp;base64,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';
 const RAR={mythical:{n:'Mythical',c:['#6b0f1a','#ff3b5c','#ffd0d8']},permanent:{n:'Permanent',c:['#7a5a00','#f5c542','#fff3b0']},legendary:{n:'Legendary',c:['#8a1f5a','#ff6ec7','#ffd1ef']},rare:{n:'Rare / Epic',c:['#3b1d7a','#9d5cff','#e3d4ff']},uncommon:{n:'Uncommon',c:['#124a80','#3da5ff','#cfe7ff']},common:{n:'Common',c:['#3a3a3f','#8e8e93','#e5e5ea']},'':{n:'',c:['#2c2c2e','#6e6e73','#c7c7cc']}};
 const ORDER=['permanent','mythical','legendary','rare','uncommon','common',''];
 const RANK=Object.fromEntries(ORDER.map((k,i)=>[k,i]));
@@ -228,7 +240,7 @@ tg.BackButton.onClick(()=>{tg.MainButton.hide();if(!$('form').classList.contains
 function movePill(){const on=document.querySelector('#chips .chip.on'),p=$('pill');if(!on||!p)return;p.style.width=on.offsetWidth+'px';p.style.transform=`translateX(${on.offsetLeft}px)`}
 function renderTabs(){const cats=['Все',...new Set([...DATA.items.map(i=>i.c),...(DATA.custom||[])])];
  $('ncbox').classList.toggle('hide',!DATA.edit);
- $('chips').innerHTML='<span class="pill" id="pill"></span>'+cats.map(c=>`<span class="chip ${c==CAT?'on':''}" data-c="${esc(c)}">${esc(c)}</span>`).join('');
+ $('chips').innerHTML='<span class="pill" id="pill"></span>'+cats.map(c=>`<span class="chip ${c==CAT?'on':''}" data-c="${esc(c)}">${c=='Все'?'':esc(catIcon(c))+' '}${esc(c)}</span>`).join('');
  $('sitems').innerHTML=cats.map(c=>`<div class="si ${c==CAT?'on':''}" data-c="${esc(c)}"><span>${esc(c)}</span><span style="color:var(--l3)">${c=='Все'?DATA.items.length:DATA.items.filter(i=>i.c==c).length}</span></div>`).join('');
  requestAnimationFrame(movePill)}
 function setCat(c){CAT=c;document.querySelectorAll('#chips .chip').forEach(x=>x.classList.toggle('on',x.dataset.c==c));document.querySelectorAll('#sitems .si').forEach(x=>x.classList.toggle('on',x.dataset.c==c));movePill();renderList()}
@@ -236,6 +248,12 @@ $('chips').onclick=e=>{const c=e.target.closest('.chip');if(c)setCat(c.dataset.c
 $('menu').onclick=()=>$('sheet').classList.remove('hide');
 $('scrim').onclick=()=>$('sheet').classList.add('hide');
 $('nc_open').onclick=()=>{$('nc_form').classList.toggle('hide');$('nc_name').focus()};
+$('ci_open').onclick=()=>{const f=$('ci_form');if(!f.classList.contains('hide')){f.classList.add('hide');return}
+ const cats=[...new Set([...DATA.items.map(i=>i.c),...(DATA.custom||[]),...DATA.cats])].filter(c=>c!='Все');
+ f.innerHTML=cats.map(c=>`<div><span>${esc(c)}</span><input class="f" data-c="${esc(c)}" maxlength="4" value="${esc((DATA.caticons||{})[c]||'')}" placeholder="✦"></div>`).join('')+'<button class="gbtn pri" id="ci_save" style="width:100%">Сохранить иконки</button>';
+ f.classList.remove('hide');
+ $('ci_save').onclick=async()=>{const icons={};f.querySelectorAll('input[data-c]').forEach(x=>{if(x.value.trim())icons[x.dataset.c]=x.value.trim()});
+  try{await api('/api/caticons',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({icons})});await load();renderTabs();renderList();tg.showAlert('Иконки сохранены')}catch(e){tg.showAlert(e.message)}}};
 $('nc_ok').onclick=async()=>{const name=$('nc_name').value.trim();if(!name){tg.showAlert('Введите название');return}
  try{await api('/api/cat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});$('nc_name').value='';$('nc_form').classList.add('hide');
   await load();setCat(name);$('sheet').classList.add('hide');tg.showAlert('Категория «'+name+'» создана')}catch(e){tg.showAlert(e.message)}};
@@ -246,12 +264,11 @@ window.addEventListener('resize',movePill);
 const STOCK=['Meme-Meme','Dragon','Control','Kitsune','Yeti','Magnet','Leopard','Spirit','Gas','Venom','Shadow','Dough','T-Rex','Mammoth','Gravity','Blizzard','Pain','Lightning','Portal','Phoenix','Sound','Spider','Creation','Love','Buddha','Quake','Magma','Ghost','Rubber','Light','Diamond','Eagle','Dark','Sand','Ice','Flame','Spike','Smoke','Bomb','Spring','Blade','Spin','Rocket'];
 const STOCK_IDX=Object.fromEntries(STOCK.map((n,i)=>[norm(n),i]));STOCK_IDX[norm('Tiger')]=STOCK_IDX[norm('Leopard')];
 function stockIdx(i){const k=norm(i.t);if(k in STOCK_IDX)return STOCK_IDX[k];const a=i.a.map(norm).find(x=>x in STOCK_IDX);return a!==undefined?STOCK_IDX[a]:1000}
+function catIcon(c){return (DATA.caticons||{})[c]||'✦'}
 function renderList(){const q=norm($('q').value);
  const it=DATA.items.filter(i=>(CAT=='Все'||i.c==CAT)&&(!q||norm(i.t).includes(q)||i.a.some(a=>norm(a).includes(q))))
   .sort((a,b)=>(stockIdx(a)-stockIdx(b))||((RANK[a.r||'']??6)-(RANK[b.r||'']??6))||(num(b.pr)-num(a.pr))||a.t.localeCompare(b.t,'ru'));
- $('list').innerHTML=it.length?'<div class="grp">'+it.map((i,n)=>`<div class="row" style="--i:${n};${gs(i.r,i.c)}" data-id="${i.id}">`+
-  (layFor(i.c).listphoto?`<div class="th"><div class="grad"></div><div class="gl"></div><div class="flipper">${face(i.p?{t:'photo',id:i.p}:null)}</div></div>`:'')+
-  `<div class="rt"><b>${esc(i.t)}</b><small>${esc(i.c)}</small></div>${rp(i.r,i.c)}</div>`).join('')+'</div>':'<div class="empty">Ничего не найдено</div>'}
+ $('list').innerHTML=it.length?'<div class="caps">'+it.map((i,n)=>`<div class="glass cap" style="--i:${n};${gs(i.r,i.c)}" data-id="${i.id}"><span class="ci">${esc(catIcon(i.c))}</span><div class="rt"><b>${esc(i.t)}</b><small>${esc(i.c)}</small></div>${rp(i.r,i.c)}</div>`).join('')+'</div>':'<div class="empty">Ничего не найдено</div>'}
 function edgeNear(e,box){const r=box.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;return x<=5||y<=5||r.width-x<=5||r.height-y<=5}
 function flipZone(e,sel){if(document.body.classList.contains('noflip')){FZ=null;return}const z=e.target.closest(sel);if(FZ&&FZ!==z)FZ.querySelector('.flipper')?.classList.remove('flip');
  if(z)z.querySelector('.flipper')?.classList.toggle('flip',edgeNear(e,z));FZ=z}
@@ -260,7 +277,7 @@ $('list').addEventListener('pointerleave',()=>{FZ&&FZ.querySelector('.flipper')?
 $('view').addEventListener('pointermove',e=>{if(!SW||SW.lock!='x')flipZone(e,'.slide')});
 $('view').addEventListener('pointerleave',()=>{FZ&&FZ.querySelector('.flipper')?.classList.remove('flip');FZ=null});
 $('q').oninput=renderList;
-$('list').onclick=e=>{const r=e.target.closest('.row');if(r)openEntry(+r.dataset.id)};
+$('list').onclick=e=>{const r=e.target.closest('.cap');if(r)openEntry(+r.dataset.id)};
 /* ----- карточка предмета ----- */
 const NAMES={description:'Описание',obtain:'Как получить',stats:'Характеристика',notes:'Примечания',skills:'Скиллы'};
 let SW=null;
@@ -288,7 +305,7 @@ function renderEntry(back){const d=E,L=(LE&&WL)?WL:layFor(d.category);let h='',f
     const m0=d.media[0];
     h+=`<div class="prof${isGold(d.category)?' gold':''}" style="${gs(d.rarity,d.category)}"><div class="grad"></div>`;
     if(L.hero)h+=`<div class="hero" data-i="0"><div class="track">${(d.media.length?d.media:[null]).map(m=>`<div class="slide"><div class="flipper">${face(m,1)}</div></div>`).join('')}</div>${(L.thumbs&&d.media.length>1)?'<div class="dots">'+d.media.map((m,i)=>`<i class="${i?'':'on'}"></i>`).join('')+'</div>':''}</div>`;
-    h+=`<div class="ptitle"><h2>${esc(d.title)}</h2>${num(d.price)?`<div class="pz big">$${num(d.price)}</div>`:''}<div class="pmeta"><span>${esc(d.category)}</span>${rp(d.rarity,d.category)}</div></div><div class="tglass"></div></div>`;
+    h+=`<div class="ptitle"><h2>${esc(d.title)}</h2>${(num(d.price)||num(d.frag))?`<div class="pz big">${num(d.price)?'$'+num(d.price):''}${num(d.price)&&num(d.frag)?' • ':''}${num(d.frag)?`<img class="fi" src="${FRAG_ICON}" alt="f">${num(d.frag)}`:''}</div>`:''}<div class="pmeta"><span>${esc(d.category)}</span>${rp(d.rarity,d.category)}</div></div><div class="tglass"></div></div>`;
     let n=0;L.order.forEach(k=>{if(k=='skills')return;const hid=L.hide.includes(k);if(hid&&!LE)return;let body='';
       if(!(d[k]||'').trim()&&!LE)return;body=clean(d[k]);
       h+=`<div class="sec ${hid?'dim':''}" data-k="${k}" style="--i:${n++}"><h3>${NAMES[k]}</h3>${body}${LE?`<div class="tools"><button class="grip" data-m="drag" data-k="${k}">⋮⋮</button><button data-m="eye" data-k="${k}">${hid?'🚫':'👁'}</button></div>`:''}</div>`});
@@ -326,17 +343,18 @@ const endDrag=()=>{if(!DG)return;const {k,el,to}=DG;DG=null;el.classList.remove(
  const o=WL.order,i=o.indexOf(k);if(i>-1){o.splice(i,1);o.splice(Math.min(to,o.length),0,k)}renderEntry()};
 $('view').addEventListener('pointerup',endDrag);$('view').addEventListener('pointercancel',endDrag);
 /* ----- редактирование (создатель и редакторы) ----- */
-function editForm(d){const n=!d;d=d||{title:'',category:'Другое',aliases:'',description:'',obtain:'',stats:'',notes:'',rarity:'',price:''};
+function editForm(d){const n=!d;d=d||{title:'',category:'Другое',aliases:'',description:'',obtain:'',stats:'',notes:'',rarity:'',price:'',frag:''};
  const f=(k,l,t)=>`<label>${l}</label>${t?`<textarea class="f" id="f_${k}">${esc(d[k])}</textarea>`:`<input class="f" id="f_${k}" value="${esc(d[k])}">`}`;
  $('form').innerHTML=`<div class="form"><h2>${n?'Новая запись':'Редактирование'}</h2>${f('title','Название')}
  <label>Категория</label><input class="f" id="f_category" list="cl" value="${esc(d.category)}"><datalist id="cl">${DATA.cats.map(c=>`<option value="${esc(c)}">`).join('')}</datalist>
  <label>Редкость</label><select class="f" id="f_rarity"><option value="">— не указана</option>${Object.keys(RAR).filter(k=>k).map(k=>`<option value="${k}" ${d.rarity==k?'selected':''}>${RAR[k].n}</option>`).join('')}</select>
  ${f('price','Цена, $ (только цифры, например 5000)')}
+ ${f('frag','Фрагменты, f (только цифры)')}
  ${f('aliases','Другие названия (через запятую)')}${f('description','Описание',1)}${f('obtain','Как получить',1)}${f('stats','Характеристика',1)}${f('notes','Примечания',1)}
  <p class="sub" style="margin:8px 4px">Теги &lt;b&gt;, &lt;i&gt;, &lt;blockquote&gt; и ссылки [[Название]] на другие записи. Фото и видео добавляются через бота (/wikiedit).</p></div>`;
  show('form');tg.MainButton.setText('Сохранить').show().offClick(save).onClick(save);window.EID=n?null:d.id}
 async function save(){const g=k=>$('f_'+k).value;tg.MainButton.showProgress();
- try{const r=await api('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:window.EID,...Object.fromEntries(['title','category','rarity','price','aliases','description','obtain','stats','notes'].map(k=>[k,g(k)]))})});
+ try{const r=await api('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:window.EID,...Object.fromEntries(['title','category','rarity','price','frag','aliases','description','obtain','stats','notes'].map(k=>[k,g(k)]))})});
   tg.MainButton.hide();await load();openEntry(r.id)}catch(e){tg.showAlert(e.message)}finally{tg.MainButton.hideProgress()}}
 $('add').onclick=()=>{OPEN=null;editForm(null)};
 document.addEventListener('pointerdown',e=>{const el=e.target.closest('.gbtn');if(!el)return;const r=el.getBoundingClientRect();el.style.setProperty('--px',(e.clientX-r.left)+'px');el.style.setProperty('--py',(e.clientY-r.top)+'px')});

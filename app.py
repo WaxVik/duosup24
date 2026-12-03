@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.31.0"
+BOT_VERSION = "3.32.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -8568,6 +8568,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.32.0", "Вики: цена в фрагментах (f) рядом с долларами, категории с иконками (редактор меняет в приложении), список капсулами с жидким стеклом, поиск закреплён сверху"),
     ("3.31.0", "PvP: исправлено начисление мастери (оно не сохранялось из-за ошибки в запросе к базе), новые аккуратные итоги боя; "
                "профиль: блок Mini-Game с текущим комбо, ник по центру, раскрывающиеся блоки, новые разделители; "
                "Информация: как получать мастери, Bounty/Honor и предметы — раскрывающиеся блоки по стилям, мечам и оружиям"),
@@ -9451,6 +9452,14 @@ WEBAPP_LAYOUT_DEFAULT = {"order": ["description", "obtain", "stats", "notes", "s
 _media_cache: dict[str, tuple[bytes, str]] = {}  # file_id -> (байты, тип): чтобы не качать из Telegram каждый раз
 
 
+async def wiki_cat_icons() -> dict:
+    """Иконки категорий (эмодзи), задаёт редактор в приложении."""
+    try:
+        return {str(k): str(v)[:8] for k, v in json.loads(await get_config("wiki_cat_icons") or "{}").items()}
+    except ValueError:
+        return {}
+
+
 async def wiki_custom_cats() -> list:
     """Категории, созданные через приложение (хранятся в config)."""
     try:
@@ -9580,7 +9589,16 @@ def webapp_routes():
         asyncio.create_task(prewarm_thumbs([i["p"] for i in items if i["p"]]))
         custom = await wiki_custom_cats()
         cats = WIKI_CATEGORIES + [c for c in custom if c not in WIKI_CATEGORIES]
-        return web.json_response({"edit": can, "cats": cats, "custom": custom, "items": items, "layout": await webapp_layout()})
+        return web.json_response({"edit": can, "cats": cats, "custom": custom, "caticons": await wiki_cat_icons(), "items": items, "layout": await webapp_layout()})
+
+    async def api_caticons(request):
+        uid, can = await webapp_auth(request)
+        if not can:
+            raise web.HTTPForbidden(text="rights")
+        icons = (await request.json()).get("icons", {})
+        clean = {str(k)[:30]: str(v).strip()[:8] for k, v in icons.items() if str(v).strip()}
+        await set_config("wiki_cat_icons", json.dumps(clean, ensure_ascii=False))
+        return web.json_response({"ok": True})
 
     async def api_cat(request):
         # создать категорию (только создатель и редакторы вики)
@@ -9622,7 +9640,7 @@ def webapp_routes():
         return web.json_response({
             "id": r["id"], "title": r["title"], "category": r["category"],
             "aliases": ", ".join(json.loads(r["aliases"] or "[]")),
-            "rarity": r["rarity"], "price": r["price"], "mut": wiki_mutations(r["title"], json.loads(r["aliases"] or "[]")),
+            "rarity": r["rarity"], "price": r["price"], "frag": r["frag"], "mut": wiki_mutations(r["title"], json.loads(r["aliases"] or "[]")),
             **{f: r[f] for f in ("description", "obtain", "stats", "notes")},
             "media": [{"t": t, "id": i} for t, i in wiki_media_of(r)], "skills": skills, "edit": can})
 
@@ -9655,7 +9673,8 @@ def webapp_routes():
                 "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id", title, norm, aliases, vals["category"],
                 vals["description"], vals["obtain"], vals["stats"], vals["notes"], now_ts())
         price = re.sub(r"\D", "", str(d.get("price", "")))[:9]  # только цифры, в долларах
-        await pool().execute("UPDATE wiki_entries SET rarity=$1, price=$2 WHERE id=$3", rar, price, int(eid))
+        frag = re.sub(r"\D", "", str(d.get("frag", "")))[:9]  # фрагменты (f)
+        await pool().execute("UPDATE wiki_entries SET rarity=$1, price=$2, frag=$3 WHERE id=$4", rar, price, frag, int(eid))
         wiki_dirty()
         LOG.info("wiki app: запись %s сохранил %s", eid, uid)
         return web.json_response({"ok": True, "id": eid})
@@ -9686,7 +9705,7 @@ def webapp_routes():
 
     app = web.Application(client_max_size=1_000_000)
     app.add_routes([web.get("/", index), web.get("/api/list", api_list), web.get("/api/entry/{id}", api_entry),
-                    web.post("/api/save", api_save), web.post("/api/layout", api_layout), web.get("/api/media/{fid}", api_media), web.get("/api/thumb/{fid}", api_thumb), web.post("/api/cat", api_cat), web.get("/api/skin/{name}", api_skin)])
+                    web.post("/api/save", api_save), web.post("/api/layout", api_layout), web.get("/api/media/{fid}", api_media), web.get("/api/thumb/{fid}", api_thumb), web.post("/api/cat", api_cat), web.post("/api/caticons", api_caticons), web.get("/api/skin/{name}", api_skin)])
     return app
 
 
@@ -9694,6 +9713,7 @@ async def webapp_start():
     """Запускает сервер Mini App (только если задан WEBAPP_URL)."""
     await pool().execute("ALTER TABLE wiki_entries ADD COLUMN IF NOT EXISTS rarity TEXT NOT NULL DEFAULT ''")
     await pool().execute("ALTER TABLE wiki_entries ADD COLUMN IF NOT EXISTS price TEXT NOT NULL DEFAULT ''")
+    await pool().execute("ALTER TABLE wiki_entries ADD COLUMN IF NOT EXISTS frag TEXT NOT NULL DEFAULT ''")
     if not WEBAPP_URL:
         LOG.info("WEBAPP_URL не задан — Wiki Mini App выключено")
         return None
