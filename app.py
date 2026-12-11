@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.32.0"
+BOT_VERSION = "3.33.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -8568,6 +8568,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.33.0", "Команда /call (в личке создателя): следующее сообщение уходит в темы основного чата — оповещения, чат, морские ивенты, трейды, рейды, триалы, ивенты (кроме добро пожаловать, стока, администрации, правил, купли-продажи)"),
     ("3.32.0", "Вики: цена в фрагментах (f) рядом с долларами, категории с иконками (редактор меняет в приложении), список капсулами с жидким стеклом, поиск закреплён сверху"),
     ("3.31.0", "PvP: исправлено начисление мастери (оно не сохранялось из-за ошибки в запросе к базе), новые аккуратные итоги боя; "
                "профиль: блок Mini-Game с текущим комбо, ник по центру, раскрывающиеся блоки, новые разделители; "
@@ -11252,6 +11253,63 @@ async def gamegive_cmd(msg: Message):
 
 # Автоварн — самым последним: он реагирует на любые групповые сообщения (поэтому !пвп зарегистрирован раньше).
 dp.message.register(autowarn_handler, F.chat.type.in_({"group", "supergroup"}))
+
+
+# ====================== /call — рассылка во все темы основного чата (кроме исключённых) ======================
+class CallSt(StatesGroup):
+    msg = State()
+
+
+CALL_TOPICS = [  # (ключ из TOPICS, как называется в списке)
+    ("announce", "Оповещения"), ("chat", "Чат"), ("sea_events", "Морские ивенты"), ("trades", "Трейды"),
+    ("raids", "Рейды"), ("trials", "Триалы"), ("events", "Ивенты"),
+]
+# не рассылаем: добро пожаловать, сток, администрация, правила, купля-продажа, помощь, конкурсы, идеи/баги бота
+
+
+@dp.message(Command("call"))
+async def call_cmd(msg: Message, state: FSMContext):
+    """/call — следующее сообщение (текст, фото, видео, премиум-эмодзи) уйдёт во все темы основного чата из списка."""
+    if not private_creator(msg):
+        await reply(msg, "({15})Эта команда доступна только создателю и только в личке с ботом.")
+        return
+    if not await main_chat():
+        await reply(msg, "({8})Основной чат не привязан. Сначала привяжите его.")
+        return
+    await state.set_state(CallSt.msg)
+    names = ", ".join(n for _, n in CALL_TOPICS)
+    await reply(msg, f"({{61}})Пришлите сообщение для рассылки.\n<b>Куда уйдёт:</b> {names}.\n"
+                     "Отмена — /cancel.")
+
+
+@dp.message(CallSt.msg)
+async def call_send(msg: Message, state: FSMContext):
+    if (msg.text or "").startswith("/"):
+        return  # команды обрабатываются отдельно (например /cancel)
+    if not private_creator(msg):
+        return
+    chat = await main_chat()
+    await state.clear()
+    if not chat:
+        await reply(msg, "({8})Основной чат не привязан.")
+        return
+    sent, failed = [], []
+    for key, name in CALL_TOPICS:
+        topic = TOPICS.get(key)
+        try:
+            await B().copy_message(chat, from_chat_id=msg.chat.id, message_id=msg.message_id,
+                                   message_thread_id=thread(topic))
+            sent.append(name)
+        except Exception as exc:
+            LOG.warning("/call: тема %s (%s) не получила сообщение: %s", name, topic, exc)
+            failed.append(name)
+        await asyncio.sleep(0.5)  # не упираться в лимиты Telegram
+    text = f"({{20}})Отправлено: {len(sent)} из {len(CALL_TOPICS)}."
+    if sent:
+        text += "\nУспешно: " + ", ".join(sent)
+    if failed:
+        text += "\nНе отправлено: " + ", ".join(failed) + " (проверьте, что бот может писать в эти темы)."
+    await reply(msg, text)
 
 
 async def main() -> None:
