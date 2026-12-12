@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.33.0"
+BOT_VERSION = "3.34.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -90,16 +90,18 @@ TOPICS = {
     "trials": env_int("TOPIC_TRIALS", 1762),
     "stock": env_int("TOPIC_STOCK", 1233),             # Стоки 24/7
     # ---- админ-чат ----
-    "mod_chat": env_int("TOPIC_MOD_CHAT", 6),          # Чат админов (команды модерации)
-    "modlog": env_int("TOPIC_MODLOG", 10),             # Состав + лог варнов/банов/разбанов + эскалации
-    "appeals": env_int("TOPIC_APPEALS", 9),
-    "questions": env_int("TOPIC_QUESTIONS", 387),
-    "reports": env_int("TOPIC_REPORTS", 258),          # только репорты участников
-    "redact": env_int("TOPIC_REDACT", 8),              # Редакт (только создатель)
-    "search": env_int("TOPIC_SEARCH", env_int("TOPIC_MOD_CHAT", 6)),  # заявки на вступление в администрацию
+    "mod_chat": env_int("TOPIC_MOD_CHAT", 5),          # Чат админов (команды модерации)
+    "modlog": env_int("TOPIC_MODLOG", 8),              # Состав админ + эскалации
+    "appeals": env_int("TOPIC_APPEALS", 7),            # Апелляции
+    "questions": env_int("TOPIC_QUESTIONS", 13),       # Вопрос ответ
+    "reports": env_int("TOPIC_REPORTS", 6),            # только репорты участников
+    "redact": env_int("TOPIC_REDACT", 0),              # Редакт (только создатель): ID темы, 0 = общий чат
+    "search": env_int("TOPIC_SEARCH", env_int("TOPIC_MOD_CHAT", 5)),  # заявки в администрацию
     "events": env_int("TOPIC_EVENTS", 94648),          # Ивенты (Рип Индра, Король теста и т.д.)
-    "warn_log": env_int("TOPIC_WARN_LOG", 1722),       # админ-чат: выдача варнов и банов
-    "unwarn_log": env_int("TOPIC_UNWARN_LOG", 1723),   # админ-чат: снятие варнов и банов (в т.ч. по таймеру)
+    "warn_log": env_int("TOPIC_WARN_LOG", 10),         # Варны: выдача варнов и банов
+    "unwarn_log": env_int("TOPIC_UNWARN_LOG", 11),     # Снятие варнов и банов (в т.ч. по таймеру)
+    "bans": env_int("TOPIC_BANS", 12),                 # Bans/unbans
+    "stats": env_int("TOPIC_STATS", 9),                # статистика HuBBlox
 }
 
 LINKS = {
@@ -8568,6 +8570,9 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.34.0", "Новый админ-чат: обновлены номера тем. Статистика HuBBlox: ежедневно (00:00 МСК), по понедельникам — за неделю, 1 числа — за месяц; варны, баны, снятия и разбаны, самые активные модераторы"),
+    ("3.33.2", "Команда /leavechat ID (создатель): бот выходит из указанного старого чата; основной и текущий админ-чат защищены"),
+    ("3.33.1", "Команда /unbanburst (создатель): снять баны «лимит варнов», выданные после ошибки"),
     ("3.33.0", "Команда /call (в личке создателя): следующее сообщение уходит в темы основного чата — оповещения, чат, морские ивенты, трейды, рейды, триалы, ивенты (кроме добро пожаловать, стока, администрации, правил, купли-продажи)"),
     ("3.32.0", "Вики: цена в фрагментах (f) рядом с долларами, категории с иконками (редактор меняет в приложении), список капсулами с жидким стеклом, поиск закреплён сверху"),
     ("3.31.0", "PvP: исправлено начисление мастери (оно не сохранялось из-за ошибки в запросе к базе), новые аккуратные итоги боя; "
@@ -11312,6 +11317,145 @@ async def call_send(msg: Message, state: FSMContext):
     await reply(msg, text)
 
 
+# ====================== /unbanburst — снять баны «лимит варнов», выданные за промежуток ======================
+UNBANBURST_FROM = 1797102000  # 2026-12-12 ~19:00 UTC: начало ошибочной массовой выдачи
+UNBANBURST_REASON = "лимит варнов"
+
+
+@dp.message(Command("unbanburst"))
+async def unbanburst_cmd(msg: Message):
+    """/unbanburst — показать, сколько банов «лимит варнов» выдано с ошибочного момента.
+    /unbanburst yes — снять их в основном чате. Только создатель, в личке."""
+    if not private_creator(msg):
+        await reply(msg, "({15})Эта команда доступна только создателю и только в личке с ботом.")
+        return
+    chat = await main_chat()
+    if not chat:
+        await reply(msg, "({8})Основной чат не привязан.")
+        return
+    rows = await pool().fetch(
+        "SELECT DISTINCT user_id FROM ban_logs WHERE created_at >= $1 AND reason ILIKE $2",
+        UNBANBURST_FROM, f"%{UNBANBURST_REASON}%")
+    uids = [r["user_id"] for r in rows]
+    if not (command_args(msg) or [""])[0].lower() == "yes":
+        await reply(msg, f"({{61}})Найдено банов «{UNBANBURST_REASON}» с {UNBANBURST_FROM}: <b>{len(uids)}</b>.\n"
+                         "Чтобы снять их все, отправьте <code>/unbanburst yes</code>.")
+        return
+    await reply(msg, f"({{61}})Снимаю {len(uids)} банов. Это займёт пару минут, по окончании пришлю итог.")
+    done, failed = 0, []
+    for uid in uids:
+        try:
+            await B().unban_chat_member(chat, uid, only_if_banned=True)
+            done += 1
+        except TelegramRetryAfter as exc:
+            await asyncio.sleep(exc.retry_after + 1)
+            try:
+                await B().unban_chat_member(chat, uid, only_if_banned=True)
+                done += 1
+            except Exception:
+                failed.append(str(uid))
+        except Exception as exc:
+            LOG.warning("unbanburst: %s не разбанен: %s", uid, exc)
+            failed.append(str(uid))
+        await asyncio.sleep(0.3)
+    text = f"({{20}})Готово: снято банов {done} из {len(uids)}."
+    if failed:
+        text += f"\nНе удалось ({len(failed)}): " + ", ".join(failed[:40])
+    await reply(msg, text)
+
+
+# ====================== /leavechat — бот выходит из указанного чата (снимает свои права там) ======================
+@dp.message(Command("leavechat"))
+async def leavechat_cmd(msg: Message):
+    """/leavechat ID — бот выходит из чата с этим ID (все его права в нём исчезают).
+    Нельзя применить к основному и текущему админ-чату. Только создатель, в личке."""
+    if not private_creator(msg):
+        await reply(msg, "({15})Эта команда доступна только создателю и только в личке с ботом.")
+        return
+    arg = (command_args(msg) or [""])[0].lstrip("-")
+    if not arg.isdigit():
+        await reply(msg, "Формат: <code>/leavechat ID</code> (ID чата, например -100…).")
+        return
+    chat_id = int(command_args(msg)[0])
+    protected = {await main_chat(), await admin_chat()}
+    if chat_id in protected:
+        await reply(msg, "({8})Это основной или текущий админ-чат — выход из него запрещён.")
+        return
+    try:
+        await B().leave_chat(chat_id)
+        await reply(msg, f"({{20}})Бот вышел из чата {chat_id}. Его права там больше не действуют.")
+    except Exception as exc:
+        await reply(msg, f"({{8}})Не получилось выйти из {chat_id}: {esc(str(exc)[:200])}")
+
+
+# ====================== статистика HuBBlox: ежедневно / еженедельно / ежемесячно ======================
+async def stats_counts(start: int, end: int) -> dict:
+    row = await pool().fetchrow(
+        """SELECT (SELECT count(*) FROM warn_logs WHERE created_at>=$1 AND created_at<$2) AS warns,
+                  (SELECT count(*) FROM ban_logs WHERE created_at>=$1 AND created_at<$2) AS bans,
+                  (SELECT count(*) FROM unwarn_logs WHERE created_at>=$1 AND created_at<$2) AS unwarns,
+                  (SELECT count(*) FROM unban_logs WHERE created_at>=$1 AND created_at<$2) AS unbans,
+                  (SELECT count(DISTINCT user_id) FROM ban_logs WHERE created_at>=$1 AND created_at<$2) AS banned_users""",
+        start, end)
+    mods = await pool().fetch(
+        """SELECT moderator_id, count(*) AS n FROM (
+             SELECT moderator_id, created_at FROM warn_logs UNION ALL
+             SELECT moderator_id, created_at FROM ban_logs) x
+           WHERE created_at>=$1 AND created_at<$2 GROUP BY moderator_id ORDER BY n DESC LIMIT 5""", start, end)
+    return {**dict(row), "mods": [(r["moderator_id"], r["n"]) for r in mods]}
+
+
+async def stats_post(title: str, start: int, end: int) -> None:
+    c = await stats_counts(start, end)
+    mods = []
+    for mid, n in c["mods"]:
+        name = await pool().fetchval("SELECT COALESCE(username, full_name, '') FROM known_users WHERE user_id=$1", mid)
+        mods.append(f"• {esc(name or str(mid))} — {n}")
+    text = (f"📊 <b>{esc(title)}</b>\n<blockquote>"
+            f"⚠️ Варнов выдано: <b>{c['warns']}</b>\n"
+            f"⛔ Банов: <b>{c['bans']}</b> (уникальных участников: {c['banned_users']})\n"
+            f"♻️ Снято варнов: <b>{c['unwarns']}</b>\n"
+            f"✅ Разбанов: <b>{c['unbans']}</b>\n</blockquote>"
+            f"<b>Самые активные модераторы:</b>\n" + ("\n".join(mods) or "—"))
+    chat = await admin_chat()
+    if chat:
+        try:
+            await B().send_message(chat, R(text), message_thread_id=thread(TOPICS["stats"]))
+        except Exception:
+            LOG.exception("статистика: не отправлена")
+
+
+async def stats_loop() -> None:
+    """Раз в минуту проверяет время по МСК: в 00:00 — отчёт за сутки, по понедельникам — за неделю, 1 числа — за месяц."""
+    while True:
+        try:
+            now = datetime.now(MSK)
+            if now.hour == 0 and now.minute < 5:
+                day_start = datetime(now.year, now.month, now.day, tzinfo=MSK)
+                prev_start = day_start - timedelta(days=1)
+                k = f"stats_day_{prev_start.date()}"
+                if not await get_config(k):
+                    await stats_post(f"Отчёт за {prev_start:%d.%m.%Y}", int(prev_start.timestamp()), int(day_start.timestamp()))
+                    await set_config(k, "1")
+                if now.weekday() == 0:
+                    week_start = day_start - timedelta(days=7)
+                    k = f"stats_week_{week_start.date()}"
+                    if not await get_config(k):
+                        await stats_post(f"Отчёт за неделю {week_start:%d.%m} – {(day_start - timedelta(days=1)):%d.%m.%Y}",
+                                         int(week_start.timestamp()), int(day_start.timestamp()))
+                        await set_config(k, "1")
+                if now.day == 1:
+                    m_end = datetime(now.year, now.month, 1, tzinfo=MSK)
+                    m_start = (m_end - timedelta(days=1)).replace(day=1)
+                    k = f"stats_month_{m_start:%Y-%m}"
+                    if not await get_config(k):
+                        await stats_post(f"Отчёт за месяц {m_start:%m.%Y}", int(m_start.timestamp()), int(m_end.timestamp()))
+                        await set_config(k, "1")
+        except Exception:
+            LOG.exception("stats_loop")
+        await asyncio.sleep(60)
+
+
 async def main() -> None:
     global bot, BOT_USERNAME, _stock_task
     if not BOT_TOKEN:
@@ -11346,6 +11490,7 @@ async def main() -> None:
             LOG.info("STOCK_API_URL не задан — автосток выключен (работает ручная команда /stock)")
         spawn(applications_expiry_loop())
         spawn(publish_changelog())
+        spawn(stats_loop())
         spawn(wiki_editors_load())
         webapp_runner = await webapp_start()
         try:
