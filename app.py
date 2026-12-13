@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.34.0"
+BOT_VERSION = "3.34.1"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -1207,8 +1207,13 @@ async def log_action(title: str, actor_id: int, uid: int, uname, fname, reason: 
             + (f"Причина: {esc(reason)}\n" if reason else "") + extra +
             f"ID • <i>{esc(ident)}</i>\n{e(11)}{fmt_dt()}</blockquote>")
     url = msg_url(chat_id, msg_id) if msg_id else None
-    await admin_log(text, kb([btn("({26}) Перейти к сообщению", url=url)]) if url else None,
-                    "unwarn_log" if title.startswith(REMOVAL_TITLES) else "warn_log")
+    if title.startswith(("Бан", "Разбан")):
+        topic = "bans"          # баны и разбаны -> «Bans/unbans»
+    elif title.startswith(("Снятие", "Варн истёк")):
+        topic = "unwarn_log"    # снятие варнов -> «Снятие варнов»
+    else:
+        topic = "warn_log"      # выдача варнов -> «Варны»
+    await admin_log(text, kb([btn("({26}) Перейти к сообщению", url=url)]) if url else None, topic)
 
 
 def appeal_markup(items: list[tuple[str, str]]) -> InlineKeyboardMarkup:
@@ -8570,6 +8575,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.34.1", "Логи: баны и разбаны — в «Bans/unbans», выдача варнов — в «Варны», снятие варнов — в «Снятие варнов»"),
     ("3.34.0", "Новый админ-чат: обновлены номера тем. Статистика HuBBlox: ежедневно (00:00 МСК), по понедельникам — за неделю, 1 числа — за месяц; варны, баны, снятия и разбаны, самые активные модераторы"),
     ("3.33.2", "Команда /leavechat ID (создатель): бот выходит из указанного старого чата; основной и текущий админ-чат защищены"),
     ("3.33.1", "Команда /unbanburst (создатель): снять баны «лимит варнов», выданные после ошибки"),
