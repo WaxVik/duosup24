@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.34.1"
+BOT_VERSION = "3.35.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -101,6 +101,7 @@ TOPICS = {
     "warn_log": env_int("TOPIC_WARN_LOG", 10),         # Варны: выдача варнов и банов
     "unwarn_log": env_int("TOPIC_UNWARN_LOG", 11),     # Снятие варнов и банов (в т.ч. по таймеру)
     "bans": env_int("TOPIC_BANS", 12),                 # Bans/unbans
+    "admins2": env_int("TOPIC_ADMINS2", 124),          # Администрация 2.0: состав, запросы на тег
     "stats": env_int("TOPIC_STATS", 9),                # статистика HuBBlox
 }
 
@@ -1735,7 +1736,7 @@ async def build_admin_list() -> str:
     uniques = await pool().fetch(
         """SELECT u.user_id, u.username, u.role, k.full_name FROM unique_roles u
            LEFT JOIN known_users k ON k.user_id = u.user_id ORDER BY u.created_at""")
-    out = [f"{e(21)} <b>Состав администрации</b>", SEP]
+    out = [f"{e(21)} <b>Состав администрации</b>", SEP, "✧ - Главный админ\n☆ - Админ", SEP]
     if groups[3]:
         out.append(f"{e(29)} <b>Создатель</b>\n" + "\n".join(groups[3]))
     if groups[2]:
@@ -1761,7 +1762,7 @@ async def refresh_admin_list() -> None:
             if "not modified" in str(exc).lower():
                 continue
         try:
-            topic = TOPICS["modlog"] if chat_id == await admin_chat() else TOPICS["modlist_main"]
+            topic = TOPICS["admins2"] if chat_id == await admin_chat() else TOPICS["modlist_main"]
             sent = await B().send_message(chat_id, text, message_thread_id=thread(topic))
             await set_config(key, sent.message_id)
         except Exception:
@@ -1833,6 +1834,70 @@ async def set_member_tag(user_id: int, text: str) -> None:
         LOG.warning("тег не выдан %s: %s", user_id, exc)
 
 
+# ---------- теги: символы ☆ (Админ) и ✧ (Глав. админ), лимит 15 ----------
+TAG_MAX = 15
+TAG_SUFFIX = {1: "☆", 2: "✧"}
+TAG_EMPTY_NAME = {1: "Админ", 2: "Глав. Админ"}
+
+
+async def apply_tag(uid: int) -> None:
+    """Собирает и ставит тег участника: тег пуст -> название роли; есть тег -> тег + символ роли."""
+    row = await pool().fetchrow("SELECT profile_tag FROM users WHERE user_id=$1", uid)
+    base = (row["profile_tag"] if row else "") or ""
+    rank = await rank_of(uid)
+    unique = await pool().fetchval("SELECT role FROM unique_roles WHERE user_id=$1", uid)
+    if unique:  # уникальная роль: без символа, только 15 символов
+        final = (base or unique)[:TAG_MAX]
+    elif rank in TAG_SUFFIX:
+        if base:
+            suffix = TAG_SUFFIX[rank]
+            final = base[:TAG_MAX - len(suffix)] + suffix
+        else:
+            final = TAG_EMPTY_NAME[rank]
+    else:
+        final = base[:TAG_MAX]
+    await set_member_tag(uid, final)
+
+
+async def tag_request_send(msg: Message, text: str) -> None:
+    """Запрос на установку тега — в тему администрации 2.0 с кнопками."""
+    chat = await admin_chat()
+    user = msg.from_user
+    body = (f"🏷 <b>Запрос на тег</b>\n<blockquote>Участник: {mention(user.id, user.username, user.full_name)}\n"
+            f"Тег: <b>{esc(text)}</b></blockquote>")
+    markup = kb([btn("Установить", f"tagok_{user.id}", icon_id="5260416304224936047", style="success"),
+                 btn("Отказать", f"tagno_{user.id}", icon_id="5260342697075416641", style="danger")])
+    if chat:
+        await B().send_message(chat, R(body), message_thread_id=thread(TOPICS["admins2"]), reply_markup=markup)
+
+
+@dp.callback_query(F.data.startswith(("tagok_", "tagno_")))
+async def tag_decide(cb: CallbackQuery):
+    if await rank_of(cb.from_user.id) < 1 and cb.from_user.id != CREATOR_ID:
+        await cb.answer("Только администрация.", show_alert=True)
+        return
+    ok, uid = cb.data.startswith("tagok_"), int(cb.data.split("_", 1)[1])
+    req = await get_config(f"tagreq_{uid}")
+    if not req:
+        await cb.answer("Запрос уже обработан.", show_alert=True)
+        return
+    await set_config(f"tagreq_{uid}", "")
+    by = mention(cb.from_user.id, cb.from_user.username, cb.from_user.full_name)
+    if ok:
+        await pool().execute("UPDATE users SET profile_tag=$2 WHERE user_id=$1", uid, req)
+        await apply_tag(uid)
+        verdict = f"✅ Установлен: <b>{esc(req)}</b> — {by}"
+        await dm(uid, f"Ваш тег одобрен: <b>{esc(req)}</b>")
+    else:
+        verdict = f"❌ Отказано — {by}"
+        await dm(uid, f"Запрос на тег <b>{esc(req)}</b> отклонён администрацией.")
+    try:
+        await cb.message.edit_text(R(cb.message.html_text + f"\n\n{verdict}"), reply_markup=None)
+    except Exception:
+        pass
+    await cb.answer("Готово")
+
+
 async def set_rank(user_id: int, username: str | None, rank: int) -> None:
     level = {0: 0, 1: 1, 2: 2}[rank]
     await pool().execute(
@@ -1840,10 +1905,8 @@ async def set_rank(user_id: int, username: str | None, rank: int) -> None:
            ON CONFLICT (user_id) DO UPDATE SET level=$3, username=COALESCE($2, moderators.username),
            role=$4""",
         user_id, username, level, RANK_NAMES.get(rank) if rank else None)
-    if rank == 2:
-        await set_member_tag(user_id, RANK_NAMES.get(2, "Главный админ"))
+    await apply_tag(user_id)
     if rank == 0:
-        await set_member_tag(user_id, "")
         await pool().execute("UPDATE moderators SET role=NULL WHERE user_id=$1", user_id)
         await pool().execute("DELETE FROM admin_rights WHERE user_id=$1", user_id)
         await strip_admin(user_id)
@@ -2045,7 +2108,7 @@ async def uniqrole_cmd(msg: Message):
         """INSERT INTO unique_roles (user_id, username, role, created_at) VALUES ($1,$2,$3,$4)
            ON CONFLICT (user_id) DO UPDATE SET username=COALESCE($2, unique_roles.username), role=$3""",
         uid, uname, role, now_ts())
-    await set_member_tag(uid, role)
+    await apply_tag(uid)
     await reply(msg, f"({{20}}){mention(uid, uname, fname)} — уникальная роль: <b>{esc(role)}</b>\n"
                      "Тег выдан автоматически. Роль не даёт прав админа и не добавляет в админ-чат.")
     await refresh_admin_list()
@@ -2894,7 +2957,7 @@ async def profile_html(user_id: int) -> str:
     combo = "\n".join(f"{custom_emoji_html(i, f)} {esc(n)}" for i, f, n in d["combo"])
     return (
         f"━┅━≪{e(44)} <b>PROFILE</b>≫━┅━\n{who}{name}\n{nick_line}\n{PROFILE_SEP}\n"
-        f"{pe('tag')} <b>Тег:</b> {esc(d['tag'])}\n{pe('warn')} <b>Варны:</b> {d['warns']}/{MAX_WARNS}\n"
+        f"{pe('tag')} <b>Тег:</b> {esc(d['tag'])} <i>({len(d['tag'])}/{TAG_MAX})</i>\n{pe('warn')} <b>Варны:</b> {d['warns']}/{MAX_WARNS}\n"
         f"{pe('msgs')} <b>Кол-во сообщений:</b> {d['msgs']}\n"
         f"━┅━≪🔢<b>Mini-Game</b>≫━┅━\n"
         f"<b>Награда:</b> Honor {thousands(d['honor'])} / Bounty {thousands(d['bounty'])}\n"
@@ -3018,7 +3081,7 @@ async def profile_edit(cb: CallbackQuery):
 @dp.callback_query(F.data.in_({"pset_roblox", "pset_tag", "pset_comment"}))
 async def profile_set(cb: CallbackQuery, state: FSMContext):
     field = cb.data.removeprefix("pset_")
-    prompts = {"roblox": "Укажите ваш ник в Roblox.", "tag": "Напишите новый тег (до 32 символов).",
+    prompts = {"roblox": "Укажите ваш ник в Roblox.", "tag": "Напишите тег (до 15 символов). Он уйдёт администрации на одобрение.",
                "comment": "Напишите комментарий для профиля (до 400 символов, Premium Emoji сохраняются)."}
     await state.set_state(getattr(ProfileSt, field))
     await edit(cb, f"({{24}}){prompts[field]}\n<i>Отмена: /cancel</i>")
@@ -3046,12 +3109,14 @@ async def profile_roblox_msg(msg: Message, state: FSMContext):
 
 @dp.message(ProfileSt.tag, F.text, ~F.text.startswith("/"))
 async def profile_tag_msg(msg: Message, state: FSMContext):
-    if len(msg.text) > 32:
-        await reply(msg, "({8})Слишком длинно: максимум 32 символа.")
+    text = msg.text.strip()
+    if not text or len(text) > TAG_MAX:
+        await reply(msg, f"({{8}})Тег должен быть от 1 до {TAG_MAX} символов.")
         return
-    await pool().execute("UPDATE users SET profile_tag=$2 WHERE user_id=$1", msg.from_user.id, msg.text.strip())
+    await set_config(f"tagreq_{msg.from_user.id}", text)
+    await tag_request_send(msg, text)
     await state.clear()
-    await reply(msg, "({20})Тег профиля обновлён.", main_menu())
+    await reply(msg, "({20})Запрос на тег отправлен администрации. Ответ придёт в личку.", main_menu())
 
 
 PROFILE_COMMENT_MAX = 400
@@ -8575,6 +8640,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.35.0", "Теги: ☆ Админ, ✧ Глав. админ (пустой тег — название роли), лимит 15 символов; запрос на тег из лички — администрации 2.0 с кнопками; состав администрации в новом формате"),
     ("3.34.1", "Логи: баны и разбаны — в «Bans/unbans», выдача варнов — в «Варны», снятие варнов — в «Снятие варнов»"),
     ("3.34.0", "Новый админ-чат: обновлены номера тем. Статистика HuBBlox: ежедневно (00:00 МСК), по понедельникам — за неделю, 1 числа — за месяц; варны, баны, снятия и разбаны, самые активные модераторы"),
     ("3.33.2", "Команда /leavechat ID (создатель): бот выходит из указанного старого чата; основной и текущий админ-чат защищены"),
