@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.36.0"
+BOT_VERSION = "3.37.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -8642,6 +8642,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.37.0", "Исключения: /excall — всем участникам основного чата (из базы бота) выдаются права: текст, медиа, добавление участников; остальное выключено"),
     ("3.36.0", "Исключения: /exc add/remove — участнику выдаются права (текст, медиа, добавление участников), если их сняли вручную, бот возвращает их"),
     ("3.35.2", "Теги: возвращены символы ☆ (Админ) и ✧ (Глав. админ); эмодзи в тегах не используются"),
     ("3.35.1", "Теги: символы статуса заменены на обычные (смайлы в теге Telegram не принимает)"),
@@ -11623,6 +11624,100 @@ async def exc_cmd(msg: Message):
         await reply(msg, f"({{20}})<code>{target}</code> убран из списка. Права в Telegram не меняю — настройте сами.")
     else:
         await reply(msg, "({8})Формат: /exc add ID, /exc remove ID или /exc.")
+
+
+EXCALL_RUNNING = False
+
+
+async def _excall_retry(factory, tries: int = 3):
+    """Вызов Telegram API: если Telegram попросил подождать (лимит запросов), ждём и повторяем."""
+    for attempt in range(tries):
+        try:
+            return await factory()
+        except TelegramRetryAfter as exc:
+            if attempt == tries - 1:
+                raise
+            await asyncio.sleep(exc.retry_after + 1)
+
+
+async def exc_all_job(chat: int, candidates: list[int], report_chat: int) -> None:
+    """Фон: проверяет, кто сейчас в основном чате, и выдаёт им исключения. Итог — создателю в личку."""
+    global EXCALL_RUNNING
+    present: list[int] = []
+    skipped = failed = applied = 0
+    users: set[int] = set()
+    try:
+        # 1. Кто из известных боту людей сейчас реально в чате
+        for uid in candidates:
+            try:
+                member = await _excall_retry(lambda: B().get_chat_member(chat, uid))
+            except TelegramBadRequest:
+                skipped += 1  # такого в чате нет или аккаунт удалён
+                await asyncio.sleep(0.05)
+                continue
+            except Exception:
+                failed += 1
+                await asyncio.sleep(0.05)
+                continue
+            if member.status == "member" or (member.status == "restricted" and member.is_member):
+                present.append(uid)
+            else:
+                skipped += 1  # вышел, исключён, админ или создатель — их не ограничиваем
+            await asyncio.sleep(0.05)
+
+        # 2. Сохраняем весь список сразу, чтобы бот возвращал права, даже если выдача прервётся
+        users = await exc_users()
+        users.update(present)
+        await exc_save(users)
+
+        # 3. Выдаём права
+        for uid in present:
+            try:
+                await _excall_retry(lambda: exc_apply(chat, uid))
+                applied += 1
+            except Exception as exc:
+                failed += 1
+                LOG.warning("excall: не удалось выдать права %s: %s", uid, exc)
+            await asyncio.sleep(0.05)
+
+        await B().send_message(report_chat, R(
+            "({20})<b>/excall готово</b>\n"
+            f"Добавлено в исключения: <b>{len(present)}</b>\n"
+            f"Права выданы: <b>{applied}</b>\n"
+            f"Пропущено (вышли, админы, создатель): <b>{skipped}</b>\n"
+            f"Ошибок: <b>{failed}</b>\n"
+            f"Всего в списке исключений: <b>{len(users)}</b>"))
+    except Exception:
+        LOG.exception("excall job")
+        await B().send_message(report_chat, R("({8})/excall прервался с ошибкой. Подробности в логах Railway."))
+    finally:
+        EXCALL_RUNNING = False
+
+
+@dp.message(Command("excall"))
+async def excall_cmd(msg: Message):
+    """/excall — всем участникам основного чата, которых знает бот, выдать права из исключений. Только создатель."""
+    global EXCALL_RUNNING
+    if not private_creator(msg):
+        await reply(msg, "({15})Эта команда доступна только создателю и только в личке с ботом.")
+        return
+    chat = await main_chat()
+    if not chat:
+        await reply(msg, "({8})Основной чат не привязан.")
+        return
+    if EXCALL_RUNNING:
+        await reply(msg, "({8})Массовая выдача уже идёт, дождитесь отчёта.")
+        return
+    bot_id = int(BOT_TOKEN.split(":")[0]) if ":" in BOT_TOKEN else None
+    rows = await pool().fetch("SELECT user_id FROM known_users")
+    candidates = sorted({int(r["user_id"]) for r in rows if int(r["user_id"]) != bot_id})
+    if not candidates:
+        await reply(msg, "({8})В базе бота пока нет ни одного пользователя.")
+        return
+    EXCALL_RUNNING = True
+    await reply(msg, f"({{20}})Запускаю. Проверю {len(candidates)} пользователей из базы бота и выдам права тем, "
+                     "кто сейчас в основном чате. Итог придёт сюда, в личку.")
+    spawn(exc_all_job(chat, candidates, msg.chat.id))
 
 
 async def main() -> None:
