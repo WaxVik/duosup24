@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.35.2"
+BOT_VERSION = "3.36.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -2258,6 +2258,8 @@ async def on_new_members(msg: Message):
 
 @dp.chat_member()
 async def on_chat_member(update: ChatMemberUpdated):
+    if await exc_enforce(update):
+        return
     old, new = update.old_chat_member.status, update.new_chat_member.status
     joined = old in ("left", "kicked") and new in ("member", "restricted")
     if not joined:
@@ -8640,6 +8642,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.36.0", "Исключения: /exc add/remove — участнику выдаются права (текст, медиа, добавление участников), если их сняли вручную, бот возвращает их"),
     ("3.35.2", "Теги: возвращены символы ☆ (Админ) и ✧ (Глав. админ); эмодзи в тегах не используются"),
     ("3.35.1", "Теги: символы статуса заменены на обычные (смайлы в теге Telegram не принимает)"),
     ("3.35.0", "Теги: ☆ Админ, ✧ Глав. админ (пустой тег — название роли), лимит 15 символов; запрос на тег из лички — администрации 2.0 с кнопками; состав администрации в новом формате"),
@@ -11528,6 +11531,98 @@ async def stats_loop() -> None:
         except Exception:
             LOG.exception("stats_loop")
         await asyncio.sleep(60)
+
+
+# ====================== исключения: ограниченные права, которые бот сам возвращает ======================
+EXC_PERMS_KW = dict(
+    can_send_messages=True, can_send_audios=True, can_send_documents=True, can_send_photos=True,
+    can_send_videos=True, can_send_video_notes=True, can_send_voice_notes=True,
+    can_send_polls=False, can_send_other_messages=False, can_add_web_page_previews=False,
+    can_change_info=False, can_invite_users=True, can_pin_messages=False, can_manage_topics=False,
+)
+
+
+async def exc_users() -> set[int]:
+    try:
+        return {int(x) for x in json.loads(await get_config("exc_users") or "[]")}
+    except ValueError:
+        return set()
+
+
+async def exc_save(users: set[int]) -> None:
+    await set_config("exc_users", json.dumps(sorted(users)))
+
+
+async def exc_apply(chat: int, uid: int) -> None:
+    await B().restrict_chat_member(chat, uid, permissions=ChatPermissions(**EXC_PERMS_KW),
+                                   use_independent_chat_permissions=True)
+
+
+def exc_matches(perms) -> bool:
+    """Совпадают ли текущие права участника с правилами исключения (только важные пункты)."""
+    if perms is None:
+        return False
+    return all(getattr(perms, k, None) == v for k, v in EXC_PERMS_KW.items())
+
+
+async def exc_enforce(update: ChatMemberUpdated) -> bool:
+    """Если участника убрали из исключений вручную — бот возвращает ему нужные права. True — обработано."""
+    uid = update.new_chat_member.user.id
+    if uid not in await exc_users():
+        return False
+    chat = update.chat.id
+    if update.new_chat_member.status in ("left", "kicked"):
+        return False
+    if update.new_chat_member.status == "restricted" and exc_matches(update.new_chat_member.permissions):
+        return False  # уже как надо — не зацикливаемся
+    if update.new_chat_member.status in ("administrator", "creator"):
+        return False
+    try:
+        await exc_apply(chat, uid)
+        LOG.info("исключения: права возвращены %s", uid)
+    except Exception as exc:
+        LOG.warning("исключения: не удалось вернуть права %s: %s", uid, exc)
+    return True
+
+
+@dp.message(Command("exc"))
+async def exc_cmd(msg: Message):
+    """/exc add ID | /exc remove ID | /exc — список. Можно ответом на сообщение участника. Только создатель."""
+    if not private_creator(msg):
+        await reply(msg, "({15})Эта команда доступна только создателю и только в личке с ботом.")
+        return
+    chat = await main_chat()
+    if not chat:
+        await reply(msg, "({8})Основной чат не привязан.")
+        return
+    args = command_args(msg)
+    users = await exc_users()
+    if not args:
+        lines = [f"• <code>{u}</code>" for u in sorted(users)] or ["— пусто"]
+        await reply(msg, "({61})<b>Исключения</b>\n" + "\n".join(lines) +
+                         "\n\n<code>/exc add ID</code> • <code>/exc remove ID</code>")
+        return
+    action = args[0].lower()
+    target = real_reply(msg).from_user.id if real_reply(msg) and real_reply(msg).from_user else None
+    if len(args) > 1 and args[1].lstrip("-").isdigit():
+        target = int(args[1])
+    if target is None:
+        await reply(msg, "({8})Укажите ID или ответьте на сообщение участника.")
+        return
+    if action == "add":
+        users.add(target)
+        await exc_save(users)
+        try:
+            await exc_apply(chat, target)
+            await reply(msg, f"({{20}})<code>{target}</code> добавлен в исключения с правами: текст, медиа, добавление участников.")
+        except Exception as exc:
+            await reply(msg, f"({{8}})Добавлен в список, но Telegram не применил права: {esc(str(exc)[:200])}")
+    elif action == "remove":
+        users.discard(target)
+        await exc_save(users)
+        await reply(msg, f"({{20}})<code>{target}</code> убран из списка. Права в Telegram не меняю — настройте сами.")
+    else:
+        await reply(msg, "({8})Формат: /exc add ID, /exc remove ID или /exc.")
 
 
 async def main() -> None:
