@@ -8642,7 +8642,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
-    ("3.37.0", "Исключения: /excall — всем участникам основного чата (из базы бота) выдаются права: текст, медиа, добавление участников; остальное выключено"),
+    ("3.37.0", "Исключения: /excall — всем участникам основного чата (из базы бота) выдаются права: текст, медиа (фото, видео, файлы, видеосообщения, GIF/стикеры, голосовые, музыка, опросы, предпросмотр ссылок), добавление участников"),
     ("3.36.0", "Исключения: /exc add/remove — участнику выдаются права (текст, медиа, добавление участников), если их сняли вручную, бот возвращает их"),
     ("3.35.2", "Теги: возвращены символы ☆ (Админ) и ✧ (Глав. админ); эмодзи в тегах не используются"),
     ("3.35.1", "Теги: символы статуса заменены на обычные (смайлы в теге Telegram не принимает)"),
@@ -11538,7 +11538,7 @@ async def stats_loop() -> None:
 EXC_PERMS_KW = dict(
     can_send_messages=True, can_send_audios=True, can_send_documents=True, can_send_photos=True,
     can_send_videos=True, can_send_video_notes=True, can_send_voice_notes=True,
-    can_send_polls=False, can_send_other_messages=False, can_add_web_page_previews=False,
+    can_send_polls=True, can_send_other_messages=True, can_add_web_page_previews=True,
     can_change_info=False, can_invite_users=True, can_pin_messages=False, can_manage_topics=False,
 )
 
