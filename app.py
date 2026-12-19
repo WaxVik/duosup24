@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.37.0"
+BOT_VERSION = "3.38.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -2338,6 +2338,7 @@ async def del_cmd(msg: Message):
 
 # ============================ ЛИЧНОЕ МЕНЮ ============================
 import json
+import traceback
 
 LINKS["trials"] = "https://t.me/hubblox/1762"
 BACK = lambda: btn("({63}) Назад", "menu_back")  # noqa: E731
@@ -5846,7 +5847,7 @@ async def board_update(chat_id: int, kind: str, state: dict, old: dict | None = 
                 LOG.exception("stock group %s: прошлый сток не помечен", kind)
         await _cleanup_legacy_stock_posts(chat_id)
         try:
-            await _group_send(chat_id, board, kind, state, stock_is_active(state))
+            await _group_send(chat_id, board, kind, state, stock_is_active(state, kind))
         except Exception:
             LOG.exception("stock group %s: новое сообщение не отправлено", kind)  # сток сохранён
 
@@ -5859,7 +5860,7 @@ async def rebuild_board(chat_id: int) -> int | None:
     for kind in ("normal", "mirage"):
         state = await stock_state(kind)
         if state.get("items"):
-            await _group_send(chat_id, board, kind, state, stock_is_active(state))
+            await _group_send(chat_id, board, kind, state, stock_is_active(state, kind))
             mid = mid or board.get(f"{kind}_msg")
     return mid
 
@@ -5880,9 +5881,9 @@ async def refresh_stock_message(chat_id: int | None, resend: bool = False) -> in
                 except Exception:
                     pass
                 board.pop(f"{kind}_msg", None)
-            if not stock_is_active(state) and board.get(f"{kind}_msg"):
+            if not stock_is_active(state, kind) and board.get(f"{kind}_msg"):
                 await _group_expire(chat_id, board, kind, state)
-            elif stock_is_active(state) and not board.get(f"{kind}_msg"):
+            elif stock_is_active(state, kind) and not board.get(f"{kind}_msg"):
                 await _group_send(chat_id, board, kind, state, True)
         return board.get("normal_msg") or board.get("mirage_msg")
 
@@ -6106,7 +6107,7 @@ async def stock_loop() -> None:
                 wait = await stock_tick()
                 _stock_status["error"] = None
             except Exception as exc:
-                text = f"{type(exc).__name__}: {exc}"
+                text = f"{type(exc).__name__}: {exc} ({where_failed(exc)})"
                 _stock_status["error"] = text
                 LOG.warning("stock tick failed: %s", text)
                 await _notify_stock_error(text)
@@ -6206,12 +6207,18 @@ async def stopstock_cmd(msg: Message):
 
 @dp.message(Command("stocknow"))
 async def stocknow_cmd(msg: Message):
-    """Принудительная проверка источника и публикация, если сток сменился (тратит 1 кредит)."""
+    """Свежий запрос к источнику (1 кредит): публикует новый сток, а если сток тот же — перевыкладывает текущий активный."""
+    global _cached
     if not await redact_zone(msg):
         return
     if not STOCK_ACCOUNTS:
         await reply(msg, "({8})Источник не настроен: добавьте STOCK_API_URL и STOCK_API_KEY в Railway Variables.")
         return
+    chat_id = await main_chat()
+    if not chat_id:
+        await reply(msg, "({8})Основной чат ещё не привязан (/link_hublox).")
+        return
+
     async def snapshot() -> dict:
         out = {}
         for k in ("normal", "mirage"):
@@ -6220,18 +6227,27 @@ async def stocknow_cmd(msg: Message):
         return out
 
     before = await snapshot()
+    _cached = None  # не берём кэш: нужен свежий ответ источника
     try:
         wait = await stock_tick()
     except Exception as exc:
-        await reply(msg, f"({{14}})Ошибка: <code>{esc(f'{type(exc).__name__}: {exc}')}</code>")
+        await reply(msg, f"({{14}})Ошибка: <code>{esc(f'{type(exc).__name__}: {exc}')}</code>\n"
+                         f"Где: {esc(where_failed(exc))}")
         return
     after = await snapshot()
     changed = [k for k in before if before[k] != after[k]]
     if changed:
         result = f"({{20}})Опубликован новый сток: <b>{esc(', '.join(changed))}</b> (тема «Стоки 24/7»)."
     else:
-        result = ("({8})Новый сток не опубликован: источник отдал тот же сток или данные ещё не обновились "
-                  "(время смены у него уже прошло). Попробуйте позже.")
+        active = [k for k in ("normal", "mirage") if stock_is_active(await stock_state(k), k)]
+        if active:
+            # сток тот же, но в теме могло остаться неверное сообщение — перевыкладываем текущий
+            await refresh_stock_message(chat_id, resend=True)
+            result = (f"({{20}})Источник отдал тот же сток. Перевыложил текущий активный сток: "
+                      f"<b>{esc(', '.join(active))}</b>.")
+        else:
+            result = ("({8})Новый сток не опубликован: активного стока сейчас нет "
+                      "(источник отдал уже закончившийся сток или данные ещё не обновились).")
     await reply(msg, f"{result}\nАвтопроверка снова через {max(1, wait // 60)} мин.")
 
 
@@ -6252,7 +6268,7 @@ async def stockstatus_cmd(msg: Message):
              f"Последняя проверка: {fmt(_stock_status['last_check'])}",
              f"Следующая проверка: {fmt(_stock_status['next_check'])}",
              f"Аккаунт Parse: №{await stock_current_acc() if STOCK_ACCOUNTS else '—'} (подключено: {len(STOCK_ACCOUNTS)})",
-             f"Ошибка: {_stock_status['error'] or 'нет'}"]
+             f"Ошибка: {esc(_stock_status['error'] or 'нет')}"]
     for acc in STOCK_ACCOUNTS:
         dead = " — кредиты кончились" if await get_config(_month_key(f"stock_dead_a{acc['n']}")) else ""
         lines.append(f"Аккаунт {acc['n']}: запросов {await stock_calls_used(acc['n'])}/{STOCK_MONTHLY_LIMIT}{dead}")
@@ -6361,8 +6377,12 @@ async def stockcheck_cmd(msg: Message):
     import json
     try:
         data = await fetch_stock_json()
+    except StockAllExhausted:
+        await reply(msg, f"({{8}})Кредиты закончились на всех {len(STOCK_ACCOUNTS)} аккаунтах Parse.bot. "
+                         "Автосток приостановлен, пока кредиты не появятся.")
+        return
     except Exception as exc:
-        await reply(msg, f"({{14}})Источник не ответил: <code>{esc(exc)}</code>")
+        await reply(msg, f"({{14}})Источник не ответил: <code>{esc(exc)}</code>\nГде: {esc(where_failed(exc))}")
         return
     parsed = extract_stock(data)
     resets = extract_resets(data)
@@ -6434,11 +6454,35 @@ STOCK_MENU_TEXT = (f"{e(74)} <b>Сток</b>\n<blockquote>Отметьте фр�
 STOCK_HISTORY_MAX = 20
 
 
-def stock_is_active(state: dict) -> bool:
+def stock_expiry(kind: str, state: dict) -> int | None:
+    """Когда сток заканчивается. Если epoch не сохранён (ручная публикация), считаем по времени начала и периоду."""
+    if state.get("epoch"):
+        return state["epoch"]
+    try:
+        hh, mm = (int(x) for x in str(state.get("time", "")).split(":"))
+    except ValueError:
+        return None
+    now = datetime.now(MSK)
+    started = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if started > now:
+        started -= timedelta(days=1)
+    return int(started.timestamp()) + STOCK_NEXT_HOURS[kind] * 3600
+
+
+def stock_is_active(state: dict, kind: str = "normal") -> bool:
     if not state.get("items"):
         return False
-    ep = state.get("epoch")
-    return True if not ep else now_ts() < ep  # после времени окончания — «завершённый» фон
+    ep = stock_expiry(kind, state)
+    return True if not ep else now_ts() < ep  # после времени окончания — «Истёк»
+
+
+def where_failed(exc: BaseException) -> str:
+    """Где в app.py произошла ошибка: функция и строка (для отчёта в /stockcheck, /stocknow, /stockstatus)."""
+    frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename.endswith("app.py")]
+    if not frames:
+        return "вне основного кода бота"
+    f = frames[-1]
+    return f"функция {f.name}, строка {f.lineno}"
 
 
 def stock_kind_title(kind: str) -> str:
@@ -6455,7 +6499,7 @@ async def stock_panel(kind: str) -> tuple[bytes | None, str]:
     state = await stock_state(kind)
     if not state.get("items"):
         return None, f"{e(74)} <b>{stock_kind_title(kind)}</b>\n<blockquote>Сток пока не опубликован.</blockquote>"
-    active = stock_is_active(state)
+    active = stock_is_active(state, kind)
     names = dict(FRUITS)
     items = [(names.get(k, k), p) for k, p in state["items"]]
     img = await asyncio.to_thread(compose_stock_image, kind, items, active)
@@ -8642,6 +8686,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.38.0", "Сток: старый сток не показывается как активный (проверка по времени, если нет смены); /stocknow делает свежий запрос и перевыкладывает текущий; ошибки показывают место в коде; /stockcheck сообщает об исчерпании всех аккаунтов"),
     ("3.37.0", "Исключения: /excall — всем участникам основного чата (из базы бота) выдаются права: текст, медиа (фото, видео, файлы, видеосообщения, GIF/стикеры, голосовые, музыка, опросы, предпросмотр ссылок), добавление участников"),
     ("3.36.0", "Исключения: /exc add/remove — участнику выдаются права (текст, медиа, добавление участников), если их сняли вручную, бот возвращает их"),
     ("3.35.2", "Теги: возвращены символы ☆ (Админ) и ✧ (Глав. админ); эмодзи в тегах не используются"),
