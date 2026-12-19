@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.38.4"
+BOT_VERSION = "3.38.5"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -5676,12 +5676,14 @@ async def stock_state(kind: str) -> dict:
 
 def next_update_line(epoch: int) -> str:
     """Строка времени следующего обновления: премиум-эмодзи 🕐, жирным курсивом."""
-    return f"<b><i>{e(11)} Следующее обновление: {datetime.fromtimestamp(epoch, MSK).strftime('%H:%M')} МСК</i></b>"
+    return f"<b><i>{tg_emoji(11, fallback='🕚')} Следующее обновление: {datetime.fromtimestamp(epoch, MSK).strftime('%H:%M')} МСК</i></b>"
 
 
 def stock_footer() -> str:
-    return (f"<b>{e(60)}<u>{link('Чат по Blox Fruits', LINKS['chat'])}</u> | "
-            f"{e(11)} <u>{link('стоки 24/7', LINKS['stock'])}</u></b>")
+    """Футер стока: «💬Чат по Blox Fruits | 🕚 стоки 24/7» жирным, ссылки в тексте."""
+    chat_icon = '<tg-emoji emoji-id="5443038326535759644">💬</tg-emoji>'
+    return (f"<b>{chat_icon}{link('Чат по Blox Fruits', LINKS['chat'])} | "
+            f"{tg_emoji(11, fallback='🕚')} {link('стоки 24/7', LINKS['stock'])}</b>")
 
 
 async def stock_text(kind: str, state: dict, active: bool) -> str:
@@ -5744,9 +5746,14 @@ async def render_stock_message() -> str | None:
     return await render_kind("normal") or await render_kind("mirage")
 
 
+def visible_len(text: str) -> int:
+    """Сколько символов увидит пользователь (HTML-теги не считаются)."""
+    return len(re.sub(r"<[^>]+>", "", text))
+
+
 def _fit_caption(text: str, limit: int = 1000) -> str:
-    """Подпись к фото в Telegram — не больше 1024 символов."""
-    if len(text) <= limit:
+    """Подпись к фото в Telegram — не больше 1024 видимых символов."""
+    if visible_len(text) <= limit:
         return text
     cut = text[:limit]
     return cut[:cut.rfind("\n")] if "\n" in cut else cut
@@ -5761,7 +5768,7 @@ async def _group_render(kind: str, state: dict, active: bool) -> tuple[bytes | N
     nxt = stock_expiry(kind, state) if active else None
     next_line = (f"\n\n{next_update_line(nxt)}" if nxt else "")
     text = block + f"\n\n{stock_footer()}" + next_line
-    if len(text) > 1000:  # подпись длинная: убираем футер, но время обновления оставляем последней строкой
+    if visible_len(text) > 1000:  # подпись длинная: убираем футер, но время обновления оставляем последней строкой
         text = block + next_line
     items = [(names.get(k, k), p) for k, p in state["items"]]
     img = await asyncio.to_thread(compose_stock_image, kind, items, active)
@@ -8695,6 +8702,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.38.5", "Сток: футер «💬Чат по Blox Fruits | 🕚 стоки 24/7» жирным с премиум-эмодзи и ссылками; футер не пропадает из-за длины подписи"),
     ("3.38.4", "Сток: строка «Следующее обновление» идёт последней, жирным курсивом, с премиум-эмодзи 🕐"),
     ("3.38.3", "Сток: строка «Следующее обновление» выводится обычным эмодзи (без премиум-ID, который мог показываться как текст)"),
     ("3.38.2", "Сток: строка «Следующее обновление» всегда показывается (и у Normal, и у Mirage), не обрезается из-за длины подписи"),
