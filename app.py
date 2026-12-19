@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.38.0"
+BOT_VERSION = "3.38.1"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -5905,8 +5905,8 @@ async def publish_stock(kind: str, items: list, force: bool = False, epoch: int 
                 old["epoch"] = epoch  # тот же сток, опубликованный вручную — не дублируем
                 await set_config(f"stock_{kind}", json.dumps(old))
                 return False
-            if epoch is not None and old.get("epoch") == epoch:
-                return False
+            if epoch is not None and old.get("epoch") == epoch and old.get("keys") == keys:
+                return False  # тот же сток (и время, и фрукты); если фрукты другие — публикуем новый
             if epoch is None and old.get("keys") == keys:
                 return False
         if epoch:  # сток начался за период до следующей смены
@@ -8686,6 +8686,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.38.1", "Сток: новый сток с тем же временем окончания публикуется, а не пропускается как дубликат"),
     ("3.38.0", "Сток: старый сток не показывается как активный (проверка по времени, если нет смены); /stocknow делает свежий запрос и перевыкладывает текущий; ошибки показывают место в коде; /stockcheck сообщает об исчерпании всех аккаунтов"),
     ("3.37.0", "Исключения: /excall — всем участникам основного чата (из базы бота) выдаются права: текст, медиа (фото, видео, файлы, видеосообщения, GIF/стикеры, голосовые, музыка, опросы, предпросмотр ссылок), добавление участников"),
     ("3.36.0", "Исключения: /exc add/remove — участнику выдаются права (текст, медиа, добавление участников), если их сняли вручную, бот возвращает их"),
