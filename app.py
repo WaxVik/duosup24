@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.38.3"
+BOT_VERSION = "3.38.4"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -5674,6 +5674,11 @@ async def stock_state(kind: str) -> dict:
         return {}
 
 
+def next_update_line(epoch: int) -> str:
+    """Строка времени следующего обновления: премиум-эмодзи 🕐, жирным курсивом."""
+    return f"<b><i>{e(11)} Следующее обновление: {datetime.fromtimestamp(epoch, MSK).strftime('%H:%M')} МСК</i></b>"
+
+
 def stock_footer() -> str:
     return (f"<b>{e(60)}<u>{link('Чат по Blox Fruits', LINKS['chat'])}</u> | "
             f"{e(11)} <u>{link('стоки 24/7', LINKS['stock'])}</u></b>")
@@ -5692,7 +5697,7 @@ async def stock_text(kind: str, state: dict, active: bool) -> str:
     if active:
         hours = STOCK_NEXT_HOURS[kind]
         return (f"{head}\n{title}\n<blockquote>{body}</blockquote>\n\n{stock_footer()}\n\n"
-                f"🕐 <i>Следующее обновление через {hours} часа!</i>")
+                f"<b><i>{e(11)} Следующее обновление через {hours} часа!</i></b>")
     return f"{head}\n{title}\n<blockquote>{body}</blockquote>\n{stock_footer()}"
 
 
@@ -5730,9 +5735,8 @@ async def render_kind(kind: str) -> str | None:
     icons = await fruit_icons()
     block = _stock_block(kind, state, active, icons, dict(FRUITS))
     nxt = stock_expiry(kind, state) if active else None
-    next_line = (f"\n\n🕐 <i>Следующее обновление: {datetime.fromtimestamp(nxt, MSK).strftime('%H:%M')} МСК</i>"
-                 if nxt else "")
-    text = block + next_line + f"\n\n{stock_footer()}"
+    next_line = (f"\n\n{next_update_line(nxt)}" if nxt else "")
+    text = block + f"\n\n{stock_footer()}" + next_line
     return text
 
 
@@ -5755,10 +5759,9 @@ async def _group_render(kind: str, state: dict, active: bool) -> tuple[bytes | N
     names = dict(FRUITS)
     block = _stock_block(kind, state, active, icons, names)
     nxt = stock_expiry(kind, state) if active else None
-    next_line = (f"\n\n🕐 <i>Следующее обновление: {datetime.fromtimestamp(nxt, MSK).strftime('%H:%M')} МСК</i>"
-                 if nxt else "")
-    text = block + next_line + f"\n\n{stock_footer()}"
-    if len(text) > 1000:  # подпись длинная: убираем футер, но время обновления оставляем
+    next_line = (f"\n\n{next_update_line(nxt)}" if nxt else "")
+    text = block + f"\n\n{stock_footer()}" + next_line
+    if len(text) > 1000:  # подпись длинная: убираем футер, но время обновления оставляем последней строкой
         text = block + next_line
     items = [(names.get(k, k), p) for k, p in state["items"]]
     img = await asyncio.to_thread(compose_stock_image, kind, items, active)
@@ -8692,6 +8695,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.38.4", "Сток: строка «Следующее обновление» идёт последней, жирным курсивом, с премиум-эмодзи 🕐"),
     ("3.38.3", "Сток: строка «Следующее обновление» выводится обычным эмодзи (без премиум-ID, который мог показываться как текст)"),
     ("3.38.2", "Сток: строка «Следующее обновление» всегда показывается (и у Normal, и у Mirage), не обрезается из-за длины подписи"),
     ("3.38.1", "Сток: новый сток с тем же временем окончания публикуется, а не пропускается как дубликат"),
