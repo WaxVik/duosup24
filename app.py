@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.38.5"
+BOT_VERSION = "3.38.7"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -737,9 +737,19 @@ async def init_db() -> None:
 
 
 # ======================= ПОЛЬЗОВАТЕЛИ И РАНГИ =======================
+_REMEMBER_CACHE: dict[int, tuple] = {}  # user_id -> ((username, full_name), время последней записи)
+
+
 async def remember_user(user, *, count_message: bool = False, joined: bool = False) -> None:
     if not user or user.is_bot:
         return
+    key = (user.username, user.full_name)
+    last = _REMEMBER_CACHE.get(user.id)
+    # Нажатия кнопок и обычные сообщения вне группы не меняют счётчики — пишем в базу,
+    # только если изменилось имя/ник или прошло больше 10 минут. Раньше на каждое нажатие шло 3 записи в базу.
+    if last and last[0] == key and not count_message and not joined and now_ts() - last[1] < 600:
+        return
+    _REMEMBER_CACHE[user.id] = (key, now_ts())
     p = pool()
     await p.execute(
         """INSERT INTO known_users (user_id, username, full_name, updated_at) VALUES ($1,$2,$3,$4)
@@ -1040,15 +1050,15 @@ async def spam_notice(msg: Message, text: str) -> None:
 
 
 async def edit(cb: CallbackQuery, text: str, markup=None):
+    try:  # сначала гасим индикатор загрузки на кнопке, потом редактируем — иначе кнопка «висит»
+        await cb.answer()
+    except Exception:
+        pass
     try:
         await cb.message.edit_text(R(text), reply_markup=markup)
     except Exception as exc:
         if "not modified" not in str(exc).lower():
             LOG.warning("edit failed: %s", exc)
-    try:
-        await cb.answer()
-    except Exception:
-        pass
 
 
 async def dm(user_id: int, text: str, markup=None) -> bool:
@@ -8702,6 +8712,8 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.38.7", "Скорость кнопок: запись пользователя в базу не на каждое нажатие (кэш на 10 минут), ответ на нажатие отправляется сразу"),
+    ("3.38.6", "Вики: если в WEBAPP_URL указан домен без https://, бот сам его добавляет (кнопка «Вики» в меню ставится)"),
     ("3.38.5", "Сток: футер «💬Чат по Blox Fruits | 🕚 стоки 24/7» жирным с премиум-эмодзи и ссылками; футер не пропадает из-за длины подписи"),
     ("3.38.4", "Сток: строка «Следующее обновление» идёт последней, жирным курсивом, с премиум-эмодзи 🕐"),
     ("3.38.3", "Сток: строка «Следующее обновление» выводится обычным эмодзи (без премиум-ID, который мог показываться как текст)"),
@@ -9557,6 +9569,9 @@ async def setrules_copy(msg: Message, state: FSMContext):
 # ====================== WIKI MINI APP (сайт-приложение в Telegram) ======================
 # Сервер работает в этом же процессе. Нужны переменные Railway: WEBAPP_URL (https-адрес сервиса) и PORT (Railway ставит сам).
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+# Telegram принимает только https-ссылки: если в переменной написан голый домен, добавляем https://
+if WEBAPP_URL and not WEBAPP_URL.startswith(("http://", "https://")):
+    WEBAPP_URL = "https://" + WEBAPP_URL
 WEBAPP_PORT = int(os.getenv("PORT", "8080") or 8080)
 WEBAPP_HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wiki_app.html")
 WEBAPP_FIELDS = ("category", "description", "obtain", "stats", "notes")
