@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.38.7"
+BOT_VERSION = "3.38.8"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -640,6 +640,7 @@ async def init_db() -> None:
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS verified BOOL NOT NULL DEFAULT FALSE",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_tag TEXT",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_comment TEXT",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_comment_blocks TEXT",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS roblox_username TEXT",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS roblox_prompt_pending BOOL NOT NULL DEFAULT FALSE",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS achievements TEXT",
@@ -2931,6 +2932,7 @@ async def profile_data(user_id: int) -> dict:
         "tag": (row and row["profile_tag"]) or active or (mod and mod["level"] > 0 and mod["role"]) or "—",
         "warns": int(row["warns"]) if row else 0, "msgs": int(row["messages_count"]) if row else 0,
         "comment": (row and row["profile_comment"]) or "—", "nick": row and row["roblox_username"],
+        "comment_blocks": (json.loads(row["profile_comment_blocks"]) if row and row["profile_comment_blocks"] else None),
         "awards": [x.strip() for x in ((row and row["achievements"]) or "").split("\n") if x.strip()],
         "titles": titles, "ach": ach, "active": active, "joined": fmt_date(row["joined_at"] if row else None),
         **await profile_game(user_id),
@@ -2996,8 +2998,8 @@ async def profile_blocks(user_id: int, mode: int = 0) -> list:
     def pe(k: str):
         return rt_icon(ic.get(k), PROFILE_FALLBACK[k])
 
-    def fold(title: list, lines: list) -> dict:
-        inner = [{"type": "paragraph", "text": x} for x in (lines or ["—"])]
+    def fold(title: list, lines: list | None, raw_blocks: list | None = None) -> dict:
+        inner = raw_blocks or [{"type": "paragraph", "text": x} for x in (lines or ["—"])]
         if mode < 2:  # настоящий раскрывающийся блок (как <details> в HTML)
             return {"type": "details", "summary": title, "blocks": inner}
         return {"type": "blockquote", "expandable": True, "blocks": [{"type": "paragraph", "text": title}, *inner]}
@@ -3024,7 +3026,8 @@ async def profile_blocks(user_id: int, mode: int = 0) -> list:
         {"type": "paragraph", "text": [bold("Награда:"), f" Honor {thousands(d['honor'])} / Bounty {thousands(d['bounty'])}"]},
         {"type": "paragraph", "text": bold("Текущее комбо:")},
         *[{"type": "paragraph", "text": [rt_icon(i, f), f" {n}"]} for i, f, n in d["combo"]],
-        fold([bold("Комментарий")], [{"type": "italic", "text": comment_rich(d["comment"])}]),
+        fold([bold("Комментарий")], None, d.get("comment_blocks") or [
+            {"type": "paragraph", "text": [{"type": "italic", "text": comment_rich(d["comment"])}]}]),
         fold([bold("Награды"), " ", pe("award")], [f"• {a}" for a in d["awards"]]),
         fold([bold("Титулы"), " ", pe("titles")], [f"• {t}" + (" (надет)" if t == d["active"] else "") for t in d["titles"]]),
         fold([bold("Достижения"), " ", pe("ach")], [f"• {a}" for a in d["ach"]]),
@@ -3132,7 +3135,7 @@ async def profile_tag_msg(msg: Message, state: FSMContext):
     await reply(msg, "({20})Запрос на тег отправлен администрации. Ответ придёт в личку.", main_menu())
 
 
-PROFILE_COMMENT_MAX = 400
+PROFILE_COMMENT_MAX = 1000
 _COMMENT_EMOJI = re.compile("\u27e6(\\d+)\\|([^\u27e7]*)\u27e7")
 
 
@@ -3160,22 +3163,117 @@ def comment_rich(comment: str) -> list:
     return parts or [comment]
 
 
-@dp.message(ProfileSt.comment, F.text, ~F.text.startswith("/"))
-async def profile_comment_msg(msg: Message, state: FSMContext):
-    if len(msg.text) > PROFILE_COMMENT_MAX:
-        await reply(msg, f"({{8}})Слишком длинно: максимум {PROFILE_COMMENT_MAX} символов.")
-        return
-    # Premium Emoji сохраняем как маркеры «⟦id|эмодзи⟧» (обычный текст остаётся как есть)
-    raw = msg.text.encode("utf-16-le")
-    out, pos = [], 0
-    for ent in sorted((x for x in (msg.entities or []) if x.type == "custom_emoji" and x.custom_emoji_id),
-                      key=lambda x: x.offset):
-        a, b = ent.offset * 2, (ent.offset + ent.length) * 2
-        out.append(raw[pos:a].decode("utf-16-le"))
-        out.append(f"\u27e6{ent.custom_emoji_id}|{raw[a:b].decode('utf-16-le')}\u27e7")
+def _has_media(obj) -> bool:
+    """Есть ли в блоках фото, видео, гифки, аудио или голосовые."""
+    if isinstance(obj, dict):
+        return obj.get("type") in _MEDIA_BLOCKS or any(_has_media(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_has_media(v) for v in obj)
+    return False
+
+
+def _flatten_text(obj) -> str:
+    """Весь текст из блоков Rich (для проверки лимита и обычного показа в профиле)."""
+    if isinstance(obj, str):
+        return obj
+    if isinstance(obj, list):
+        return "".join(_flatten_text(x) for x in obj)
+    if isinstance(obj, dict):
+        if obj.get("type") == "custom_emoji":
+            return obj.get("alternative_text") or "▫️"
+        parts = []
+        for k, v in obj.items():
+            if k == "blocks" and isinstance(v, list):
+                parts.append("\n".join(_flatten_text(b) for b in v))
+            elif k in ("text", "summary", "items") and isinstance(v, (str, list, dict)):
+                parts.append(_flatten_text(v))
+        return "".join(parts)
+    return ""
+
+
+def _rich_inline(raw: bytes, ents: list, start: int, end: int) -> list:
+    """Текст с форматированием Telegram (entities, смещения в UTF-16) -> inline-элементы Rich.
+    Сохраняются: жирный, курсив, ссылки, Premium Emoji. Остальное (подчёркивание, зачёркивание, код) — текст."""
+    def seg(a: int, b: int) -> str:
+        return raw[a * 2:b * 2].decode("utf-16-le")
+
+    inside = sorted((x for x in ents if x.offset >= start and x.offset + x.length <= end),
+                    key=lambda x: (x.offset, -x.length))
+    out, pos, i = [], start, 0
+    while i < len(inside):
+        ent = inside[i]
+        i += 1
+        if ent.offset < pos:  # вложено в предыдущий — обработано рекурсивно
+            continue
+        if ent.offset > pos:
+            out.append(seg(pos, ent.offset))
+        a, b = ent.offset, ent.offset + ent.length
+        children = [x for x in inside[i:] if x.offset >= a and x.offset + x.length <= b]
+        if ent.type == "custom_emoji" and ent.custom_emoji_id:
+            out.append({"type": "custom_emoji", "custom_emoji_id": ent.custom_emoji_id,
+                        "alternative_text": seg(a, b) or "▫️"})
+        else:
+            inner = _rich_inline(raw, children, a, b)
+            if ent.type == "bold":
+                out.append({"type": "bold", "text": inner})
+            elif ent.type == "italic":
+                out.append({"type": "italic", "text": inner})
+            elif ent.type == "text_link" and ent.url:
+                out.append({"type": "url", "text": inner, "url": ent.url})
+            else:
+                out.extend(inner)
         pos = b
-    out.append(raw[pos:].decode("utf-16-le"))
-    await pool().execute("UPDATE users SET profile_comment=$2 WHERE user_id=$1", msg.from_user.id, "".join(out).strip())
+    if pos < end:
+        out.append(seg(pos, end))
+    return [x for x in out if x != ""]
+
+
+async def _reject_profile_comment(msg: Message, text: str) -> None:
+    await reply(msg, f"({{8}}){text}")
+
+
+@dp.message(ProfileSt.comment, F.func(lambda m: not (m.text or "").startswith("/")))
+async def profile_comment_msg(msg: Message, state: FSMContext):
+    """Комментарий профиля: текст или Rich-статья как есть (жирный, курсив, ссылки, Premium Emoji). Фото не принимаем."""
+    if any(getattr(msg, k, None) for k in ("photo", "video", "animation", "document", "audio",
+                                            "voice", "video_note", "sticker")):
+        await _reject_profile_comment(msg, "Фото и файлы в комментарий профиля не принимаются. Отправьте текст или Rich-статью.")
+        return
+    rich = rich_blocks_of(msg)
+    if rich is not None:  # Rich-статья
+        if _has_media(rich):
+            await _reject_profile_comment(msg, "Фото и файлы в комментарий профиля не принимаются. Уберите медиа из статьи.")
+            return
+        blocks = rich_to_input(rich)
+        plain = _flatten_text(blocks).strip()
+        stored = blocks
+        marker = plain
+    elif msg.text:  # обычный текст с форматированием
+        raw = msg.text.encode("utf-16-le")
+        plain = msg.text.strip()
+        stored = [{"type": "paragraph", "text": _rich_inline(raw, msg.entities or [], 0, len(raw) // 2)}]
+        # старый вид с маркерами Premium Emoji для обычного профиля
+        out, pos = [], 0
+        for ent in sorted((x for x in (msg.entities or []) if x.type == "custom_emoji" and x.custom_emoji_id),
+                          key=lambda x: x.offset):
+            a, b = ent.offset * 2, (ent.offset + ent.length) * 2
+            out.append(raw[pos:a].decode("utf-16-le"))
+            out.append(f"\u27e6{ent.custom_emoji_id}|{raw[a:b].decode('utf-16-le')}\u27e7")
+            pos = b
+        out.append(raw[pos:].decode("utf-16-le"))
+        marker = "".join(out).strip()
+    else:
+        await _reject_profile_comment(msg, "Отправьте текст или Rich-статью.")
+        return
+    if not plain:
+        await _reject_profile_comment(msg, "Комментарий пустой.")
+        return
+    if len(plain) > PROFILE_COMMENT_MAX:
+        await _reject_profile_comment(msg, f"Слишком длинно: максимум {PROFILE_COMMENT_MAX} символов.")
+        return
+    await pool().execute(
+        "UPDATE users SET profile_comment=$2, profile_comment_blocks=$3 WHERE user_id=$1",
+        msg.from_user.id, marker, json.dumps(stored, ensure_ascii=False))
     await state.clear()
     await reply(msg, "({20})Комментарий профиля обновлён.", main_menu())
 
@@ -8712,6 +8810,7 @@ async def search_open_answer(msg: Message):
 
 # ============================ О БОТЕ ============================
 CHANGELOG = [
+    ("3.38.8", "Профиль: комментарий до 1000 символов, сохраняется как отправлено (жирный, курсив, ссылки, Premium Emoji, Rich-статья); фото не принимаются"),
     ("3.38.7", "Скорость кнопок: запись пользователя в базу не на каждое нажатие (кэш на 10 минут), ответ на нажатие отправляется сразу"),
     ("3.38.6", "Вики: если в WEBAPP_URL указан домен без https://, бот сам его добавляет (кнопка «Вики» в меню ставится)"),
     ("3.38.5", "Сток: футер «💬Чат по Blox Fruits | 🕚 стоки 24/7» жирным с премиум-эмодзи и ссылками; футер не пропадает из-за длины подписи"),
