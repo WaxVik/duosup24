@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.39.2"
+BOT_VERSION = "3.39.3"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -1374,6 +1374,7 @@ WARN_NOTIFY_TOPICS = ("chat", "trades", "raids", "sea_events", "events", "trials
 class WarnRuleSt(StatesGroup):
     menu = State()      # меню правил (клавиатура)
     duration = State()  # ждём срок ограничения
+    count = State()     # ждём количество стандартных варнов
 
 
 def rule_sort_key(pid: str) -> tuple:
@@ -1454,7 +1455,8 @@ def human_minutes(m: int) -> str:
 def punish_desc(c: dict | None) -> str:
     mode = (c or {}).get("mode", "std")
     if mode == "std":
-        return "стандартный варн"
+        n = int((c or {}).get("warns", 1))
+        return "стандартный варн" if n == 1 else f"стандартный варн ×{n}"
     return f"{MODE_LABEL[mode].lower()} на {human_minutes(int(c['minutes']))}"
 
 
@@ -1488,8 +1490,19 @@ def wr_kb_uk(pid: str, cfg: dict) -> ReplyKeyboardMarkup:
             [b("media", "Мут видео/фото", "photo")],
             [b("voice_video", "Мут видео/голосовых сообщений", "voice")],
             [b("stickers", "Стикеров и GIF", "sticker")],
+            [rb("Апелляция", "appeal", "success" if appeal_allowed(cfg, pid) else "danger")],
             [rb("Назад", "back2", "danger")]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
+
+
+def appeal_allowed(cfg: dict, pid: str) -> bool:
+    return bool((cfg.get(pid) or {}).get("appeal", True))
+
+
+def warns_for(cfg: dict, pid: str) -> int:
+    """Сколько варнов выдаёт пункт: стандартный — заданное количество, уникальный — один."""
+    c = cfg.get(pid) or {}
+    return int(c.get("warns", 1)) if c.get("mode", "std") == "std" else 1
 
 
 def wr_point_text(pid: str, cfg: dict) -> str:
@@ -1497,7 +1510,9 @@ def wr_point_text(pid: str, cfg: dict) -> str:
 
 
 def wr_uk_text(pid: str, cfg: dict) -> str:
-    return f"<b>Пункт {pid}</b>\nУникальное ограничение. Сейчас: {esc(punish_desc(cfg.get(pid)))}"
+    appeal = "можно" if appeal_allowed(cfg, pid) else "нельзя"
+    return (f"<b>Пункт {pid}</b>\nНаказание: {esc(punish_desc(cfg.get(pid)))}\n"
+            f"Апелляция на этот пункт: {appeal}")
 
 
 def rules_with_notes(blocks: list, cfg: dict) -> list:
@@ -1506,7 +1521,7 @@ def rules_with_notes(blocks: list, cfg: dict) -> list:
     pts = rule_points(blocks)
     for pid, (_, end) in sorted(pts.items(), key=lambda kv: kv[1][1], reverse=True):
         c = cfg.get(pid)
-        if not c or c.get("mode", "std") == "std":
+        if not c or (c.get("mode", "std") == "std" and int(c.get("warns", 1)) == 1):
             continue
         note = {"type": "paragraph", "text": [{"type": "bold", "text": "⚡ Наказание: "}, punish_desc(c)]}
         out.insert(end, note)
@@ -1604,16 +1619,20 @@ async def warnrule_menu(msg: Message, state: FSMContext):
         return
 
     if view == "uk":
-        if text == "Мут реакций":
+        if text == "Апелляция":
+            old = cfg.get(pid) or {"mode": "std"}
+            cfg[pid] = {**old, "appeal": not appeal_allowed(cfg, pid)}
+            await warn_rules_save(cfg)
+            await say(msg, wr_uk_text(pid, cfg), wr_kb_uk(pid, cfg))
+        elif text == "Мут реакций":
             await say(msg, "Мут реакций недоступен: Telegram не даёт ботам запрещать реакции отдельным участникам.",
                       wr_kb_uk(pid, cfg))
         elif text in WR_UK_LABELS:
             mode = WR_UK_LABELS[text]
             if mode == "std":
-                cfg.pop(pid, None)
-                await warn_rules_save(cfg)
-                summary = await apply_rule_change(pid)
-                await say(msg, f"{wr_uk_text(pid, cfg)}\n\nСохранено. {esc(summary)}", wr_kb_uk(pid, cfg))
+                await state.set_state(WarnRuleSt.count)
+                await say(msg, f"Сколько стандартных варнов выдавать за этот пункт? Напишите число от 1 до {MAX_WARNS}.",
+                          wr_kb_uk(pid, cfg))
             else:
                 await state.set_state(WarnRuleSt.duration)
                 await state.update_data(mode=mode)
@@ -1621,6 +1640,31 @@ async def warnrule_menu(msg: Message, state: FSMContext):
                           wr_kb_uk(pid, cfg))
         else:
             await say(msg, wr_uk_text(pid, cfg), wr_kb_uk(pid, cfg))
+
+
+@dp.message(WarnRuleSt.count, F.func(lambda m: bool(m.text) and not m.text.startswith("/")))
+async def warnrule_count(msg: Message, state: FSMContext):
+    if not private_creator(msg):
+        return
+    pid = (await state.get_data()).get("pid")
+    cfg = await warn_rules_cfg()
+    if msg.text.strip() == "Назад":
+        await state.set_state(WarnRuleSt.menu)
+        await state.update_data(view="uk")
+        await say(msg, wr_uk_text(pid, cfg), wr_kb_uk(pid, cfg))
+        return
+    m = re.fullmatch(r"\s*(\d+)\s*", msg.text)
+    n = int(m.group(1)) if m else 0
+    if not 1 <= n <= MAX_WARNS:
+        await reply(msg, f"({{8}})Напишите число от 1 до {MAX_WARNS}.")
+        return
+    cfg[pid] = {"mode": "std", "warns": n, "appeal": appeal_allowed(cfg, pid)}
+    await warn_rules_save(cfg)
+    await state.set_state(WarnRuleSt.menu)
+    await state.update_data(view="uk")
+    summary = await apply_rule_change(pid)
+    await say(msg, f"{wr_uk_text(pid, cfg)}\n\nСохранено: {esc(punish_desc(cfg[pid]))}. {esc(summary)}",
+              wr_kb_uk(pid, cfg))
 
 
 @dp.message(WarnRuleSt.duration, F.func(lambda m: bool(m.text) and not m.text.startswith("/")))
@@ -1717,7 +1761,8 @@ async def warn_cmd(msg: Message):
     uid, uname, fname = target
     if not await check_target(msg, actor, uid, f"/warn ({', '.join(points)})", comment, "выдать варн"):
         return
-    count = len(points)
+    cfg = await warn_rules_cfg()
+    count = sum(warns_for(cfg, pid) for pid in points)
     cap = await max_warns_for(actor)
     if count > cap:
         await reply(msg, f"{e(8)}За один раз можно выдать не больше {cap} варн(ов).")
@@ -1732,33 +1777,38 @@ async def warn_cmd(msg: Message):
     if current + count > cap:
         await reply(msg, f"{e(15)}У вас недостаточно прав.\nВы не можете довести пользователя до бана (4/4).")
         return
-    cfg = await warn_rules_cfg()
+    banned = False
     for pid in sorted(points, key=rule_sort_key):
         c = cfg.get(pid) or {"mode": "std"}
-        reason = f"Пункт {pid}: {comment}"
-        new, numbers, ban_no, error = await give_warns(msg.chat.id, uid, 1, reason, actor, msg.message_id)
-        extra = ""
-        if c.get("mode", "std") != "std" and not ban_no:
-            until, rerr = await apply_unique_restriction(uid, c["mode"], int(c["minutes"]), new)
-            if until:
-                extra = (f"\n{e(25)} Ограничение по пункту {pid}: {esc(punish_desc(c))}, "
-                         f"до {until.astimezone(MSK).strftime('%d.%m %H:%M')} МСК")
-            elif rerr:
-                extra = f"\n{e(8)}Ограничение не применилось: <i>{esc(rerr)}</i>"
-        items = [("warn", n) for n in numbers]
-        await reply(msg, warn_text(mention(uid, uname, fname), new, reason, numbers, None, False) + extra,
-                    appeal_markup(items))
-        await log_action(f"Варн {new}/{MAX_WARNS}", actor, uid, uname, fname, reason, ", ".join(numbers),
-                         msg.chat.id, msg.message_id)
-        if ban_no:
-            await log_action("Бан (лимит варнов 4/4)", actor, uid, uname, fname,
-                             "3.3 Достигнут лимит варнов (4/4)", ban_no, msg.chat.id, msg.message_id)
-            await say(msg, ban_text(mention(uid, uname, fname), "3.3 Достигнут лимит варнов (4/4)", ban_no, None),
-                      appeal_markup([("ban", ban_no)]))
+        unique = c.get("mode", "std") != "std"
+        for _ in range(warns_for(cfg, pid)):
+            reason = f"Пункт {pid}: {comment}"
+            new, numbers, ban_no, error = await give_warns(msg.chat.id, uid, 1, reason, actor, msg.message_id)
+            extra = ""
+            if unique and not ban_no:
+                until, rerr = await apply_unique_restriction(uid, c["mode"], int(c["minutes"]), new)
+                if until:
+                    extra = (f"\n{e(25)} Ограничение по пункту {pid}: {esc(punish_desc(c))}, "
+                             f"до {until.astimezone(MSK).strftime('%d.%m %H:%M')} МСК")
+                elif rerr:
+                    extra = f"\n{e(8)}Ограничение не применилось: <i>{esc(rerr)}</i>"
+            items = [("warn", n) for n in numbers] if appeal_allowed(cfg, pid) else []
+            await reply(msg, warn_text(mention(uid, uname, fname), new, reason, numbers, None, False) + extra,
+                        appeal_markup(items) if items else None)
+            await log_action(f"Варн {new}/{MAX_WARNS}", actor, uid, uname, fname, reason, ", ".join(numbers),
+                             msg.chat.id, msg.message_id)
+            if ban_no:
+                await log_action("Бан (лимит варнов 4/4)", actor, uid, uname, fname,
+                                 "3.3 Достигнут лимит варнов (4/4)", ban_no, msg.chat.id, msg.message_id)
+                await say(msg, ban_text(mention(uid, uname, fname), "3.3 Достигнут лимит варнов (4/4)", ban_no, None),
+                          appeal_markup([("ban", ban_no)]))
+                banned = True
+                break
+            if error:
+                await say(msg, f"{e(8)}Не удалось применить ограничение в Telegram: <i>{esc(error)}</i>\n"
+                               "Проверьте, что бот — администратор с правом блокировки.")
+        if banned:
             break
-        if error:
-            await say(msg, f"{e(8)}Не удалось применить ограничение в Telegram: <i>{esc(error)}</i>\n"
-                           "Проверьте, что бот — администратор с правом блокировки.")
 
 
 # ---------------------------- БАН ----------------------------
@@ -2830,6 +2880,7 @@ RM_ICONS = {
     "pin": "5397782960512444700", "light": "5456140674028019486", "pencil": "5395444784611480792",
     "back2": "5877536313623711363", "warn": "5447644880824181073", "react": "5337080053119336309",
     "photo": "5210956306952758910", "voice": "5388632425314140043", "sticker": "5222444124698853913",
+    "appeal": "5253742260054409879",
 }
 JOIN = "\u2060"  # невидимый символ: отличает «Дальше» на 2-й странице от «Дальше» на 1-й
 
