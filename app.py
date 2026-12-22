@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.39.1"
+BOT_VERSION = "3.39.2"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -1372,7 +1372,8 @@ WARN_NOTIFY_TOPICS = ("chat", "trades", "raids", "sea_events", "events", "trials
 
 
 class WarnRuleSt(StatesGroup):
-    duration = State()
+    menu = State()      # меню правил (клавиатура)
+    duration = State()  # ждём срок ограничения
 
 
 def rule_sort_key(pid: str) -> tuple:
