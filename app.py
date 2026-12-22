@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.38.8"
+BOT_VERSION = "3.39.0"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -1356,6 +1356,289 @@ async def give_warns(chat_id: int, user_id: int, n: int, reason: str, moderator_
         return new, numbers, ban_no, error
 
 
+# ------------------ ПУНКТЫ ПРАВИЛ И УНИКАЛЬНЫЕ ОГРАНИЧЕНИЯ ------------------
+WARN_RULES_KEY = "warn_rules"
+RULE_POINT_RE = re.compile(r"^\s*Пункт\s+(\d+\.\d+)\b")
+RULE_CATEGORY_RE = re.compile(r"^\s*Категория\s*№\s*\d+")
+WARN_ARGS_RE = re.compile(r"\(\s*(\d+\.\d+(?:\s*[,;]\s*\d+\.\d+)*)\s*\)")
+WARN_USAGE = "Формат: <code>/warn (1.1,2.3) комментарий</code> (ответом на сообщение или с @username)."
+DUR_RE = re.compile(r"(\d+)\s*([а-яёa-z]+)", re.IGNORECASE)
+MODE_LABEL = {"std": "Стандартный варн", "media": "Мут видео/фото",
+              "voice_video": "Мут видео/голосовых сообщений", "stickers": "Мут стикеров и GIF"}
+UNIQUE_ICON = {"std": "5447644880824181073", "reactions": "5337080053119336309", "media": "5210956306952758910",
+               "voice_video": "5388632425314140043", "stickers": "5222444124698853913"}
+LIGHT_ICON, EDIT_ICON = "5456140674028019486", "5395444784611480792"
+WARN_NOTIFY_TOPICS = ("chat", "trades", "raids", "sea_events", "events", "trials")
+
+
+class WarnRuleSt(StatesGroup):
+    duration = State()
+
+
+def rule_sort_key(pid: str) -> tuple:
+    return tuple(int(x) for x in pid.split("."))
+
+
+async def warn_rules_cfg() -> dict:
+    raw = await get_config(WARN_RULES_KEY)
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+
+
+async def warn_rules_save(cfg: dict) -> None:
+    await set_config(WARN_RULES_KEY, json.dumps(cfg, ensure_ascii=False))
+
+
+async def rules_source() -> tuple:
+    """-> (версия, блоки правил, 'blocks' | 'text') из последней версии правил. Блоки None, если правил нет."""
+    row = await pool().fetchrow("SELECT version, rule_text, is_html, blocks FROM rules ORDER BY created_at DESC LIMIT 1")
+    if not row:
+        return None, None, None
+    if row["blocks"]:
+        return row["version"], json.loads(row["blocks"]), "blocks"
+    text = re.sub(r"<[^>]+>", "\n", row["rule_text"]) if row["is_html"] else row["rule_text"]
+    lines = [html.unescape(x.strip()) for x in text.splitlines() if x.strip()]
+    return row["version"], [{"type": "paragraph", "text": x} for x in lines], "text"
+
+
+def rule_points(blocks: list) -> dict:
+    """Пункты «Пункт X.Y»: {id: (первый блок, блок после конца)}. Конец пункта — следующий «Пункт» или «Категория №»."""
+    heads = []
+    for i, b in enumerate(blocks):
+        first = _flatten_text(b).strip().split("\n")[0].strip()
+        m = RULE_POINT_RE.match(first)
+        if m:
+            heads.append((m.group(1), i))
+        elif RULE_CATEGORY_RE.match(first):
+            heads.append((None, i))
+    pts = {}
+    for k, (pid, i) in enumerate(heads):
+        if pid is None:
+            continue
+        end = heads[k + 1][1] if k + 1 < len(heads) else len(blocks)
+        pts.setdefault(pid, (i, end))
+    return pts
+
+
+def parse_minutes(text: str) -> int | None:
+    """«5 минут», «5 часов», «5 дней», «2 недели» -> минуты. Больше года или непонятно — None."""
+    m = DUR_RE.search(text or "")
+    if not m:
+        return None
+    n, unit = int(m.group(1)), m.group(2).lower()
+    if unit.startswith("мин"):
+        mult = 1
+    elif unit.startswith("ч"):
+        mult = 60
+    elif unit.startswith("д") or unit.startswith("сут"):
+        mult = 1440
+    elif unit.startswith("нед"):
+        mult = 10080
+    else:
+        return None
+    minutes = n * mult
+    return minutes if 1 <= minutes <= 365 * 1440 else None
+
+
+def human_minutes(m: int) -> str:
+    if m % 1440 == 0:
+        return f"{m // 1440} дн."
+    if m % 60 == 0:
+        return f"{m // 60} ч."
+    return f"{m} мин."
+
+
+def punish_desc(c: dict | None) -> str:
+    mode = (c or {}).get("mode", "std")
+    if mode == "std":
+        return "стандартный варн"
+    return f"{MODE_LABEL[mode].lower()} на {human_minutes(int(c['minutes']))}"
+
+
+def wr_main_view_text(pts: dict) -> tuple:
+    rows = [[btn(f"Пункт {pid}", f"wr:pt:{pid}")] for pid in sorted(pts, key=rule_sort_key)]
+    return f"<b>Наказания по правилам</b>\nНайдено пунктов: {len(pts)}\nВыберите пункт:", kb(*rows)
+
+
+def wr_point_view(pid: str, cfg: dict) -> tuple:
+    c = cfg.get(pid) or {"mode": "std"}
+    text = f"<b>Пункт {pid}</b>\nНаказание: {esc(punish_desc(c))}"
+    markup = kb([btn("Уникальное ограничение", f"wr:uk:{pid}", icon_id=LIGHT_ICON)],
+                [btn("Редактировать пункт", f"wr:ed:{pid}", icon_id=EDIT_ICON)],
+                [btn("Назад", "wr:main")])
+    return text, markup
+
+
+def wr_uk_view(pid: str, cfg: dict) -> tuple:
+    c = cfg.get(pid) or {"mode": "std"}
+    active = c.get("mode", "std")
+
+    def b(mode: str, label: str) -> InlineKeyboardButton:
+        return btn(label, f"wr:set:{pid}:{mode}", icon_id=UNIQUE_ICON[mode],
+                   style="success" if active == mode else None)
+
+    text = f"<b>Пункт {pid}</b>\nУникальное ограничение. Сейчас: {esc(punish_desc(c))}"
+    markup = kb([b("std", "Стандартный варн")],
+                [btn("Мут реакций (недоступно)", f"wr:nr:{pid}", icon_id=UNIQUE_ICON["reactions"])],
+                [b("media", "Мут видео/фото")],
+                [b("voice_video", "Мут видео/голосовых сообщений")],
+                [b("stickers", "Стикеров и GIF")],
+                [btn("Назад", f"wr:pt:{pid}")])
+    return text, markup
+
+
+def rules_with_notes(blocks: list, cfg: dict) -> list:
+    """Правила с отметкой о наказании под каждым пунктом, у которого оно не стандартное."""
+    out = list(blocks)
+    pts = rule_points(blocks)
+    for pid, (_, end) in sorted(pts.items(), key=lambda kv: kv[1][1], reverse=True):
+        c = cfg.get(pid)
+        if not c or c.get("mode", "std") == "std":
+            continue
+        note = {"type": "paragraph", "text": [{"type": "bold", "text": "⚡ Наказание: "}, punish_desc(c)]}
+        out.insert(end, note)
+    return out
+
+
+async def apply_rule_change(pid: str) -> str:
+    """После смены наказания: обновить пост с правилами и уведомить темы."""
+    cfg = await warn_rules_cfg()
+    version, blocks, kind = await rules_source()
+    notes = []
+    if kind == "blocks" and version:
+        ok = await publish_rules_blocks(version, rules_with_notes(blocks, cfg), None)
+        notes.append("пост с правилами обновлён" if ok else "пост с правилами не обновлён")
+    else:
+        notes.append("правила не в Rich-формате, пост не обновлён")
+    chat_id = await main_chat()
+    text = f"({{25}}) <b>Наказание по пункту {esc(pid)} изменено</b>: {esc(punish_desc(cfg.get(pid)))}"
+    sent = 0
+    for key in WARN_NOTIFY_TOPICS:
+        try:
+            await B().send_message(chat_id, R(text), message_thread_id=thread(TOPICS[key]))
+            sent += 1
+        except Exception as exc:
+            LOG.warning("уведомление темы %s не отправлено: %s", key, exc)
+    return f"{'; '.join(notes)}. Уведомлено тем: {sent} из {len(WARN_NOTIFY_TOPICS)}."
+
+
+@dp.message(Command("warnrule"))
+async def warnrule_cmd(msg: Message):
+    if not private_creator(msg):
+        await reply(msg, "({15})Команда доступна только создателю, в личке с ботом.")
+        return
+    version, blocks, kind = await rules_source()
+    pts = rule_points(blocks) if blocks else {}
+    if not pts:
+        await reply(msg, "({8})Не нашёл пунктов «Пункт X.Y» в правилах. Сначала опубликуйте правила.")
+        return
+    text, markup = wr_main_view_text(pts)
+    await say(msg, text, markup)
+
+
+@dp.callback_query(F.data.startswith("wr:"))
+async def warnrule_cb(cb: CallbackQuery, state: FSMContext):
+    if cb.from_user.id != CREATOR_ID or not cb.message or cb.message.chat.type != "private":
+        await cb.answer("Только создатель, в личке с ботом", show_alert=True)
+        return
+    parts = cb.data.split(":")
+    action = parts[1]
+    pid = parts[2] if len(parts) > 2 else None
+    cfg = await warn_rules_cfg()
+    version, blocks, kind = await rules_source()
+    pts = rule_points(blocks) if blocks else {}
+    if action == "main":
+        text, markup = wr_main_view_text(pts)
+        await edit(cb, text, markup)
+        return
+    if pid not in pts:
+        await cb.answer("Пункт не найден в правилах", show_alert=True)
+        return
+    if action == "pt":
+        s, e_ = pts[pid]
+        if kind == "blocks":
+            await send_rich_blocks(cb.message.chat.id, rich_to_input(blocks[s:e_]))
+        else:
+            await cb.message.answer(R(esc("\n".join(_flatten_text(b) for b in blocks[s:e_]))))
+        text, markup = wr_point_view(pid, cfg)
+        await edit(cb, text, markup)
+    elif action == "uk":
+        text, markup = wr_uk_view(pid, cfg)
+        await edit(cb, text, markup)
+    elif action == "ed":
+        await cb.answer("Чтобы изменить текст пункта, отредактируйте правила и опубликуйте их заново.", show_alert=True)
+    elif action == "nr":
+        await cb.answer("Мут реакций недоступен: Telegram не даёт ботам запрещать реакции отдельным участникам.",
+                        show_alert=True)
+    elif action == "set":
+        mode = parts[3]
+        if mode == "std":
+            cfg.pop(pid, None)
+            await warn_rules_save(cfg)
+            text, markup = wr_uk_view(pid, cfg)
+            await edit(cb, text, markup)
+            summary = await apply_rule_change(pid)
+            await cb.message.answer(R(f"({{20}})Сохранено: {esc(summary)}"))
+        else:
+            await state.set_state(WarnRuleSt.duration)
+            await state.update_data(pid=pid, mode=mode, menu_mid=cb.message.message_id)
+            await cb.answer()
+            await cb.message.answer(R("Напишите срок действия ограничения, например: 5 минут, 5 часов, 5 дней."))
+    else:
+        await cb.answer()
+
+
+@dp.message(WarnRuleSt.duration, F.func(lambda m: not (m.text or "").startswith("/")))
+async def warnrule_duration(msg: Message, state: FSMContext):
+    if not private_creator(msg):
+        return
+    data = await state.get_data()
+    pid, mode, menu_mid = data.get("pid"), data.get("mode"), data.get("menu_mid")
+    minutes = parse_minutes(msg.text or "")
+    if not minutes:
+        await reply(msg, "({8})Не понял срок. Напишите, например: 5 минут, 5 часов, 5 дней.")
+        return
+    cfg = await warn_rules_cfg()
+    cfg[pid] = {"mode": mode, "minutes": minutes}
+    await warn_rules_save(cfg)
+    await state.clear()
+    text, markup = wr_uk_view(pid, cfg)
+    try:
+        await B().edit_message_text(text=R(text), chat_id=msg.chat.id, message_id=menu_mid, reply_markup=markup)
+    except Exception as exc:
+        LOG.warning("меню уникальных ограничений не обновилось: %s", exc)
+    summary = await apply_rule_change(pid)
+    await reply(msg, f"({{20}})Сохранено: {esc(punish_desc(cfg[pid]))}. {esc(summary)}")
+
+
+async def apply_unique_restriction(uid: int, mode: str, minutes: int, ladder_count: int) -> tuple:
+    """Ограничение в основном и админ-чате на срок. -> (до_какого_времени|None, ошибка|None)."""
+    until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    perms = {k: True for k in ("can_send_messages", "can_send_audios", "can_send_documents", "can_send_photos",
+                               "can_send_videos", "can_send_video_notes", "can_send_voice_notes", "can_send_polls",
+                               "can_send_other_messages", "can_add_web_page_previews", "can_invite_users")}
+    if mode == "media":
+        perms.update(can_send_photos=False, can_send_videos=False)
+    elif mode == "voice_video":
+        perms.update(can_send_videos=False, can_send_video_notes=False, can_send_voice_notes=False)
+    elif mode == "stickers":
+        perms["can_send_other_messages"] = False
+    if ladder_count >= 2:  # уже есть мут за варны: не снимаем его раньше срока
+        perms["can_send_messages"] = False
+        ladder = datetime.now(timezone.utc) + (timedelta(hours=24) if ladder_count >= 3 else timedelta(minutes=5))
+        until = max(until, ladder)
+    ok, error = False, None
+    for chat_id in await target_chats():
+        try:
+            await B().restrict_chat_member(chat_id, uid, permissions=ChatPermissions(**perms), until_date=until)
+            ok = True
+        except Exception as exc:
+            error = str(exc)
+    return (until if ok else None), (None if ok else error)
+
+
 @dp.message(Command("warn"))
 async def warn_cmd(msg: Message):
     if not await mod_group(msg) or not msg.from_user:
@@ -1364,23 +1647,45 @@ async def warn_cmd(msg: Message):
     if not await can_use(actor, "warn", 1):
         await reply(msg, "({15})У вас недостаточно прав")
         return
-    count, token, reason = parse_punish(msg, True)
+    raw = msg.text or msg.caption or ""
+    m = WARN_ARGS_RE.search(raw)
+    if not m:
+        await reply(msg, WARN_USAGE)
+        return
+    points = list(dict.fromkeys(x.strip() for x in re.split(r"[,;]", m.group(1)) if x.strip()))
+    rest = raw[m.end():].strip()
+    token = None
+    parts = rest.split(maxsplit=1)
+    if parts and real_reply(msg) is None and (parts[0].startswith("@") or parts[0].isdigit()):
+        token = parts[0]
+        rest = parts[1] if len(parts) > 1 else ""
+    comment = rest.strip()
     target = await resolve_target(msg, token)
     if target == "bot":
         await reply(msg, "({14})Нельзя наказать бота.")
         return
-    if target is None or count is None or not reason:
-        await reply(msg, ERR_WARN)
+    if target is None:
+        await reply(msg, WARN_USAGE)
+        return
+    if not comment:
+        await reply(msg, "({8})Укажите комментарий: обоснование варна обязательно.")
+        return
+    if len(comment) > MAX_REASON:
+        await reply(msg, f"{e(8)}Комментарий слишком длинный (максимум {MAX_REASON} символов).")
+        return
+    version, blocks, kind = await rules_source()
+    pts = rule_points(blocks) if blocks else {}
+    unknown = [x for x in points if x not in pts]
+    if unknown:
+        await reply(msg, f"({{8}})Таких пунктов нет в правилах: {esc(', '.join(unknown))}.")
         return
     uid, uname, fname = target
-    if len(reason) > MAX_REASON:
-        await reply(msg, f"{e(8)}Причина слишком длинная (максимум {MAX_REASON} символов).")
+    if not await check_target(msg, actor, uid, f"/warn ({', '.join(points)})", comment, "выдать варн"):
         return
-    if not await check_target(msg, actor, uid, f"/warn {count}", reason, "выдать варн"):
-        return
+    count = len(points)
     cap = await max_warns_for(actor)
-    if count < 1 or count > cap:
-        await reply(msg, f"{e(8)}Количество варнов — от 1 до {cap}.")
+    if count > cap:
+        await reply(msg, f"{e(8)}За один раз можно выдать не больше {cap} варн(ов).")
         return
     if await is_banned(uid):
         await reply(msg, f"{e(8)} Пользователь уже забанен.")
@@ -1392,20 +1697,33 @@ async def warn_cmd(msg: Message):
     if current + count > cap:
         await reply(msg, f"{e(15)}У вас недостаточно прав.\nВы не можете довести пользователя до бана (4/4).")
         return
-    new, numbers, ban_no, error = await give_warns(msg.chat.id, uid, count, reason, actor, msg.message_id)
-    items = [("warn", n) for n in numbers]
-    await reply(msg, warn_text(mention(uid, uname, fname), new, reason, numbers, None, False), appeal_markup(items))
-    await log_action(f"Варн {new}/{MAX_WARNS}", actor, uid, uname, fname, reason, ", ".join(numbers),
-                     msg.chat.id, msg.message_id)
-    if ban_no:
-        await log_action("Бан (лимит варнов 4/4)", actor, uid, uname, fname, "3.3 Достигнут лимит варнов (4/4)",
-                         ban_no, msg.chat.id, msg.message_id)
-    if ban_no:
-        await say(msg, ban_text(mention(uid, uname, fname), "3.3 Достигнут лимит варнов (4/4)", ban_no, None),
-                  appeal_markup([("ban", ban_no)]))
-    if error:
-        await say(msg, f"{e(8)}Не удалось применить ограничение в Telegram: <i>{esc(error)}</i>\n"
-                       "Проверьте, что бот — администратор с правом блокировки.")
+    cfg = await warn_rules_cfg()
+    for pid in sorted(points, key=rule_sort_key):
+        c = cfg.get(pid) or {"mode": "std"}
+        reason = f"Пункт {pid}: {comment}"
+        new, numbers, ban_no, error = await give_warns(msg.chat.id, uid, 1, reason, actor, msg.message_id)
+        extra = ""
+        if c.get("mode", "std") != "std" and not ban_no:
+            until, rerr = await apply_unique_restriction(uid, c["mode"], int(c["minutes"]), new)
+            if until:
+                extra = (f"\n{e(25)} Ограничение по пункту {pid}: {esc(punish_desc(c))}, "
+                         f"до {until.astimezone(MSK).strftime('%d.%m %H:%M')} МСК")
+            elif rerr:
+                extra = f"\n{e(8)}Ограничение не применилось: <i>{esc(rerr)}</i>"
+        items = [("warn", n) for n in numbers]
+        await reply(msg, warn_text(mention(uid, uname, fname), new, reason, numbers, None, False) + extra,
+                    appeal_markup(items))
+        await log_action(f"Варн {new}/{MAX_WARNS}", actor, uid, uname, fname, reason, ", ".join(numbers),
+                         msg.chat.id, msg.message_id)
+        if ban_no:
+            await log_action("Бан (лимит варнов 4/4)", actor, uid, uname, fname,
+                             "3.3 Достигнут лимит варнов (4/4)", ban_no, msg.chat.id, msg.message_id)
+            await say(msg, ban_text(mention(uid, uname, fname), "3.3 Достигнут лимит варнов (4/4)", ban_no, None),
+                      appeal_markup([("ban", ban_no)]))
+            break
+        if error:
+            await say(msg, f"{e(8)}Не удалось применить ограничение в Telegram: <i>{esc(error)}</i>\n"
+                           "Проверьте, что бот — администратор с правом блокировки.")
 
 
 # ---------------------------- БАН ----------------------------
@@ -5852,11 +6170,6 @@ async def render_kind(kind: str) -> str | None:
 
 async def render_stock_message() -> str | None:
     return await render_kind("normal") or await render_kind("mirage")
-
-
-def visible_len(text: str) -> int:
-    """Сколько символов увидит пользователь (HTML-теги не считаются)."""
-    return len(re.sub(r"<[^>]+>", "", text))
 
 
 def _fit_caption(text: str, limit: int = 1000) -> str:
