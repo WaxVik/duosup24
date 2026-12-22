@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.39.0"
+BOT_VERSION = "3.39.1"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -1457,36 +1457,46 @@ def punish_desc(c: dict | None) -> str:
     return f"{MODE_LABEL[mode].lower()} на {human_minutes(int(c['minutes']))}"
 
 
-def wr_main_view_text(pts: dict) -> tuple:
-    rows = [[btn(f"Пункт {pid}", f"wr:pt:{pid}")] for pid in sorted(pts, key=rule_sort_key)]
-    return f"<b>Наказания по правилам</b>\nНайдено пунктов: {len(pts)}\nВыберите пункт:", kb(*rows)
+WR_UK_LABELS = {"Стандартный варн": "std", "Мут видео/фото": "media",
+                "Мут видео/голосовых сообщений": "voice_video", "Стикеров и GIF": "stickers"}
 
 
-def wr_point_view(pid: str, cfg: dict) -> tuple:
-    c = cfg.get(pid) or {"mode": "std"}
-    text = f"<b>Пункт {pid}</b>\nНаказание: {esc(punish_desc(c))}"
-    markup = kb([btn("Уникальное ограничение", f"wr:uk:{pid}", icon_id=LIGHT_ICON)],
-                [btn("Редактировать пункт", f"wr:ed:{pid}", icon_id=EDIT_ICON)],
-                [btn("Назад", "wr:main")])
-    return text, markup
+def wr_kb_main(pts: dict) -> ReplyKeyboardMarkup:
+    ids = sorted(pts, key=rule_sort_key)
+    rows = [[rb(f"Пункт {pid}", "pin") for pid in ids[i:i + 2]] for i in range(0, len(ids), 2)]
+    rows.append([rb("Назад", "back2", "danger")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
 
 
-def wr_uk_view(pid: str, cfg: dict) -> tuple:
-    c = cfg.get(pid) or {"mode": "std"}
-    active = c.get("mode", "std")
+def wr_kb_point() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(keyboard=[[rb("Уникальное ограничение", "light")],
+                                         [rb("Редактировать пункт", "pencil")],
+                                         [rb("Назад", "back2", "danger")]],
+                               resize_keyboard=True, is_persistent=True)
 
-    def b(mode: str, label: str) -> InlineKeyboardButton:
-        return btn(label, f"wr:set:{pid}:{mode}", icon_id=UNIQUE_ICON[mode],
-                   style="success" if active == mode else None)
 
-    text = f"<b>Пункт {pid}</b>\nУникальное ограничение. Сейчас: {esc(punish_desc(c))}"
-    markup = kb([b("std", "Стандартный варн")],
-                [btn("Мут реакций (недоступно)", f"wr:nr:{pid}", icon_id=UNIQUE_ICON["reactions"])],
-                [b("media", "Мут видео/фото")],
-                [b("voice_video", "Мут видео/голосовых сообщений")],
-                [b("stickers", "Стикеров и GIF")],
-                [btn("Назад", f"wr:pt:{pid}")])
-    return text, markup
+def wr_kb_uk(pid: str, cfg: dict) -> ReplyKeyboardMarkup:
+    """Уникальные ограничения. Активное — зелёное (style=success), одновременно активно только одно."""
+    active = (cfg.get(pid) or {}).get("mode", "std")
+
+    def b(mode: str, label: str, icon: str) -> KeyboardButton:
+        return rb(label, icon, "success" if active == mode else None)
+
+    rows = [[b("std", "Стандартный варн", "warn")],
+            [rb("Мут реакций", "react")],
+            [b("media", "Мут видео/фото", "photo")],
+            [b("voice_video", "Мут видео/голосовых сообщений", "voice")],
+            [b("stickers", "Стикеров и GIF", "sticker")],
+            [rb("Назад", "back2", "danger")]]
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
+
+
+def wr_point_text(pid: str, cfg: dict) -> str:
+    return f"<b>Пункт {pid}</b>\nНаказание: {esc(punish_desc(cfg.get(pid)))}"
+
+
+def wr_uk_text(pid: str, cfg: dict) -> str:
+    return f"<b>Пункт {pid}</b>\nУникальное ограничение. Сейчас: {esc(punish_desc(cfg.get(pid)))}"
 
 
 def rules_with_notes(blocks: list, cfg: dict) -> list:
@@ -1525,7 +1535,7 @@ async def apply_rule_change(pid: str) -> str:
 
 
 @dp.message(Command("warnrule"))
-async def warnrule_cmd(msg: Message):
+async def warnrule_cmd(msg: Message, state: FSMContext):
     if not private_creator(msg):
         await reply(msg, "({15})Команда доступна только создателю, в личке с ботом.")
         return
@@ -1534,83 +1544,107 @@ async def warnrule_cmd(msg: Message):
     if not pts:
         await reply(msg, "({8})Не нашёл пунктов «Пункт X.Y» в правилах. Сначала опубликуйте правила.")
         return
-    text, markup = wr_main_view_text(pts)
-    await say(msg, text, markup)
+    await state.set_state(WarnRuleSt.menu)
+    await state.update_data(view="main", pid=None)
+    await say(msg, f"<b>Наказания по правилам</b>\nНайдено пунктов: {len(pts)}\nВыберите пункт:", wr_kb_main(pts))
 
 
-@dp.callback_query(F.data.startswith("wr:"))
-async def warnrule_cb(cb: CallbackQuery, state: FSMContext):
-    if cb.from_user.id != CREATOR_ID or not cb.message or cb.message.chat.type != "private":
-        await cb.answer("Только создатель, в личке с ботом", show_alert=True)
+async def send_point_copy(chat_id: int, blocks: list, kind: str, s: int, e_: int) -> None:
+    """Пункт правил как есть: Rich-блоки, без остальных пунктов."""
+    if kind == "blocks":
+        await send_rich_blocks(chat_id, rich_to_input(blocks[s:e_]))
+    else:
+        await B().send_message(chat_id, R(esc("\n".join(_flatten_text(b) for b in blocks[s:e_]))))
+
+
+@dp.message(WarnRuleSt.menu, F.func(lambda m: bool(m.text) and not m.text.startswith("/")))
+async def warnrule_menu(msg: Message, state: FSMContext):
+    if not private_creator(msg):
         return
-    parts = cb.data.split(":")
-    action = parts[1]
-    pid = parts[2] if len(parts) > 2 else None
+    text = msg.text.strip()
+    data = await state.get_data()
+    view, pid = data.get("view", "main"), data.get("pid")
     cfg = await warn_rules_cfg()
     version, blocks, kind = await rules_source()
     pts = rule_points(blocks) if blocks else {}
-    if action == "main":
-        text, markup = wr_main_view_text(pts)
-        await edit(cb, text, markup)
-        return
-    if pid not in pts:
-        await cb.answer("Пункт не найден в правилах", show_alert=True)
-        return
-    if action == "pt":
-        s, e_ = pts[pid]
-        if kind == "blocks":
-            await send_rich_blocks(cb.message.chat.id, rich_to_input(blocks[s:e_]))
+
+    if text == "Назад":
+        if view == "uk":
+            await state.update_data(view="point")
+            await say(msg, wr_point_text(pid, cfg), wr_kb_point())
+        elif view == "point":
+            await state.update_data(view="main", pid=None)
+            await say(msg, f"<b>Наказания по правилам</b>\nНайдено пунктов: {len(pts)}\nВыберите пункт:", wr_kb_main(pts))
         else:
-            await cb.message.answer(R(esc("\n".join(_flatten_text(b) for b in blocks[s:e_]))))
-        text, markup = wr_point_view(pid, cfg)
-        await edit(cb, text, markup)
-    elif action == "uk":
-        text, markup = wr_uk_view(pid, cfg)
-        await edit(cb, text, markup)
-    elif action == "ed":
-        await cb.answer("Чтобы изменить текст пункта, отредактируйте правила и опубликуйте их заново.", show_alert=True)
-    elif action == "nr":
-        await cb.answer("Мут реакций недоступен: Telegram не даёт ботам запрещать реакции отдельным участникам.",
-                        show_alert=True)
-    elif action == "set":
-        mode = parts[3]
-        if mode == "std":
-            cfg.pop(pid, None)
-            await warn_rules_save(cfg)
-            text, markup = wr_uk_view(pid, cfg)
-            await edit(cb, text, markup)
-            summary = await apply_rule_change(pid)
-            await cb.message.answer(R(f"({{20}})Сохранено: {esc(summary)}"))
+            await state.clear()
+            await say(msg, "Меню правил закрыто.", reply_menu(1))
+        return
+
+    if view == "main":
+        if text.startswith("Пункт "):
+            p = text[len("Пункт "):].strip()
+            if p in pts:
+                s0, e0 = pts[p]
+                await send_point_copy(msg.chat.id, blocks, kind, s0, e0)
+                await state.update_data(view="point", pid=p)
+                await say(msg, wr_point_text(p, cfg), wr_kb_point())
+                return
+        await say(msg, "Выберите пункт кнопкой.", wr_kb_main(pts))
+        return
+
+    if view == "point":
+        if text == "Уникальное ограничение":
+            await state.update_data(view="uk")
+            await say(msg, wr_uk_text(pid, cfg), wr_kb_uk(pid, cfg))
+        elif text == "Редактировать пункт":
+            await say(msg, "Чтобы изменить текст пункта, отредактируйте правила и опубликуйте их заново.", wr_kb_point())
         else:
-            await state.set_state(WarnRuleSt.duration)
-            await state.update_data(pid=pid, mode=mode, menu_mid=cb.message.message_id)
-            await cb.answer()
-            await cb.message.answer(R("Напишите срок действия ограничения, например: 5 минут, 5 часов, 5 дней."))
-    else:
-        await cb.answer()
+            await say(msg, wr_point_text(pid, cfg), wr_kb_point())
+        return
+
+    if view == "uk":
+        if text == "Мут реакций":
+            await say(msg, "Мут реакций недоступен: Telegram не даёт ботам запрещать реакции отдельным участникам.",
+                      wr_kb_uk(pid, cfg))
+        elif text in WR_UK_LABELS:
+            mode = WR_UK_LABELS[text]
+            if mode == "std":
+                cfg.pop(pid, None)
+                await warn_rules_save(cfg)
+                summary = await apply_rule_change(pid)
+                await say(msg, f"{wr_uk_text(pid, cfg)}\n\nСохранено. {esc(summary)}", wr_kb_uk(pid, cfg))
+            else:
+                await state.set_state(WarnRuleSt.duration)
+                await state.update_data(mode=mode)
+                await say(msg, "Напишите срок действия ограничения, например: 5 минут, 5 часов, 5 дней.",
+                          wr_kb_uk(pid, cfg))
+        else:
+            await say(msg, wr_uk_text(pid, cfg), wr_kb_uk(pid, cfg))
 
 
-@dp.message(WarnRuleSt.duration, F.func(lambda m: not (m.text or "").startswith("/")))
+@dp.message(WarnRuleSt.duration, F.func(lambda m: bool(m.text) and not m.text.startswith("/")))
 async def warnrule_duration(msg: Message, state: FSMContext):
     if not private_creator(msg):
         return
     data = await state.get_data()
-    pid, mode, menu_mid = data.get("pid"), data.get("mode"), data.get("menu_mid")
-    minutes = parse_minutes(msg.text or "")
+    pid, mode = data.get("pid"), data.get("mode")
+    cfg = await warn_rules_cfg()
+    if msg.text.strip() == "Назад":
+        await state.set_state(WarnRuleSt.menu)
+        await state.update_data(view="uk")
+        await say(msg, wr_uk_text(pid, cfg), wr_kb_uk(pid, cfg))
+        return
+    minutes = parse_minutes(msg.text)
     if not minutes:
         await reply(msg, "({8})Не понял срок. Напишите, например: 5 минут, 5 часов, 5 дней.")
         return
-    cfg = await warn_rules_cfg()
     cfg[pid] = {"mode": mode, "minutes": minutes}
     await warn_rules_save(cfg)
-    await state.clear()
-    text, markup = wr_uk_view(pid, cfg)
-    try:
-        await B().edit_message_text(text=R(text), chat_id=msg.chat.id, message_id=menu_mid, reply_markup=markup)
-    except Exception as exc:
-        LOG.warning("меню уникальных ограничений не обновилось: %s", exc)
+    await state.set_state(WarnRuleSt.menu)
+    await state.update_data(view="uk", mode=None)
     summary = await apply_rule_change(pid)
-    await reply(msg, f"({{20}})Сохранено: {esc(punish_desc(cfg[pid]))}. {esc(summary)}")
+    await say(msg, f"{wr_uk_text(pid, cfg)}\n\nСохранено: {esc(punish_desc(cfg[pid]))}. {esc(summary)}",
+              wr_kb_uk(pid, cfg))
 
 
 async def apply_unique_restriction(uid: int, mode: str, minutes: int, ladder_count: int) -> tuple:
@@ -2791,6 +2825,10 @@ RM_ICONS = {
     "help": "5443038326535759644", "edit": "5879841310902324730", "sea": "5332637016825805678",
     "events": "5350488305362315240", "trade": "5271984412089690485", "trial": "5350725881478293775",
     "raid": "5350770579202944020",
+    # меню правил (/warnrule)
+    "pin": "5397782960512444700", "light": "5456140674028019486", "pencil": "5395444784611480792",
+    "back2": "5877536313623711363", "warn": "5447644880824181073", "react": "5337080053119336309",
+    "photo": "5210956306952758910", "voice": "5388632425314140043", "sticker": "5222444124698853913",
 }
 JOIN = "\u2060"  # невидимый символ: отличает «Дальше» на 2-й странице от «Дальше» на 1-й
 
@@ -2835,7 +2873,7 @@ RM_LABELS = {  # текст кнопки (без эмодзи) -> ключ
 
 
 async def menu_button_filter(msg: Message, raw_state: str | None = None):
-    if raw_state and raw_state.startswith("AppSt:"):  # внутри раздела «Заявки» кнопки обрабатывает он сам
+    if raw_state and raw_state.startswith(("AppSt:", "WarnRuleSt:")):  # эти разделы обрабатывают кнопки сами
         return False
     if msg.chat.type != "private" or not msg.text or msg.text.startswith("/"):
         return False
