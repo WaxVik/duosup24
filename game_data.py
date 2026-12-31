@@ -72,7 +72,7 @@ SWORDS = [
     ("yama", "Yama", 5), ("tushita", "Tushita", 5), ("dark_dagger", "Dark Dagger", 5),
     ("true_triple_katana", "True Triple Katana", 6), ("hallow_scythe", "Hallow Scythe", 5),
     ("cursed_dual_katana", "Cursed Dual Katana", 6), ("dark_blade", "Dark Blade", 5),
-    ("triple_dark_blade", "Triple Dark Blade", 7),
+    ("triple_dark_blade", "Triple Dark Blade", 7), ("baddy_sword", "Baddy sword", 6),
 ]
 
 # ---------- ОРУЖИЯ (14). Ключ, название, сила (1–6) ----------
@@ -212,6 +212,9 @@ TITLE_NAMES = {k: n for k, n, *_ in TITLES}
 # ---------- PvP ----------
 PVP_HP = 15000
 PVP_ENERGY = 15000
+# Baddy sword: выпадает за победу в PvP, пока открыто окно нового года (в боте). Один на игрока.
+PVP_DROPS = [("sword", "baddy_sword")]
+PVP_DROP_CHANCE = 25  # % за каждую победу в окне
 REP_START = 2_500_000
 REP_MAX = 30_000_000
 PVP_POINTS_MAX = 3          # очков кулдауна на пару игроков
@@ -246,10 +249,10 @@ ACHIEVEMENTS = _build()
 def _check():
     assert len(FRUITS) == 43, len(FRUITS)
     assert set(GACHA_CHANCE) == {k for k, *_ in FRUITS}
-    assert len(SWORDS) == 40 and len(WEAPONS) == 14 and len(STYLES) == 13
+    assert len(SWORDS) == 41 and len(WEAPONS) == 14 and len(STYLES) == 13
     keys = {("sword", k) for k, *_ in SWORDS} | {("weapon", k) for k, *_ in WEAPONS} | {("style", k) for k, *_ in STYLES}
     got = set(CRAFTS) | {(k, x) for k, x, *_ in ACH_ITEMS} | {(k, x) for v in DROPS.values() for k, x, *_ in v}
-    got |= {("sword", CREATOR_SWORD), ("style", BASE_STYLE)}
+    got |= {("sword", CREATOR_SWORD), ("style", BASE_STYLE)} | set(PVP_DROPS)
     missing = keys - got
     assert not missing, f"нет способа получения: {missing}"
     for k in SHOP:

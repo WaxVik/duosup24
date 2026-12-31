@@ -55,7 +55,7 @@ from aiogram.types import (
 )
 
 LOG = logging.getLogger("duosup")
-BOT_VERSION = "3.39.3"
+BOT_VERSION = "3.39.7"
 
 # ============================ НАСТРОЙКИ ============================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -436,6 +436,13 @@ TRADE_SKINS = [  # (id = имя файла картинки на GitHub без .
     ("TermiteBomb", "Termite Bomb"),
     ("TigerWerewolf", "Tiger Werewolf"),
     ("YetiFiend", "Yeti Fiend"),
+    ("Moonstone", "Moonstone"),
+    ("BluesteelRocket", "Bluesteel Rocket"),
+    ("SundownDark", "Sundown Dark"),
+    ("SnowTiger", "Snow Tiger"),
+    ("NorthDragon", "North Dragon"),
+    ("RavenousVenom", "Ravenous Venom"),
+    ("DaydreamPortal", "Daydream Portal"),
 ]
 TRADE_HIDDEN_CATALOG = {"dragon", "dragon west", "dragon east", "meme-meme"}  # вшиты в код, из каталога скрываем
 
@@ -769,6 +776,33 @@ async def remember_user(user, *, count_message: bool = False, joined: bool = Fal
         await p.execute("UPDATE moderators SET username=$2 WHERE user_id=$1", user.id, user.username)
 
 
+NY_TITLE_KEY = "ny2027"
+NY_TITLE_NAME = "Новый 2027 год"
+NY_GIFT = ("sword", "baddy_sword")  # подарок тому, кто получил титул (один раз)
+GD.TITLE_NAMES.setdefault(NY_TITLE_KEY, NY_TITLE_NAME)  # титул можно выбрать в профиле, как и остальные
+_NY_UNTIL: int | None = None  # кэш окна: читаем из конфига один раз и обновляем при /new2027year
+
+
+async def ny_until() -> int:
+    global _NY_UNTIL
+    if _NY_UNTIL is None:
+        raw = await get_config("ny2027_until")
+        _NY_UNTIL = int(raw) if raw else 0
+    return _NY_UNTIL
+
+
+async def ny_grant_on_message(msg: Message) -> None:
+    """Пока окно открыто, каждый, кто пишет в основной чат, получает титул «Новый 2027 год»."""
+    if msg.from_user.is_bot:
+        return
+    if await ny_until() <= now_ts():
+        return
+    chat = await main_chat()
+    if chat and msg.chat.id == chat:
+        if await game_give(msg.from_user.id, "title", NY_TITLE_KEY):  # True только при первом получении титула
+            await game_give(msg.from_user.id, *NY_GIFT)
+
+
 class RememberMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         try:
@@ -784,6 +818,11 @@ class RememberMiddleware(BaseMiddleware):
                 await remember_user(user, count_message=in_group)
         except Exception:
             LOG.exception("remember_user failed")
+        try:
+            if isinstance(event, Message) and event.from_user:
+                await ny_grant_on_message(event)
+        except Exception:
+            LOG.exception("ny title grant failed")
         return await handler(event, data)
 
 
@@ -1809,6 +1848,28 @@ async def warn_cmd(msg: Message):
                                "Проверьте, что бот — администратор с правом блокировки.")
         if banned:
             break
+
+
+@dp.message(Command("new2027year"))
+async def new2027_cmd(msg: Message):
+    """Одноразовая команда, только создатель: 24 часа на титул «Новый 2027 год» для всех, кто напишет в чат."""
+    global _NY_UNTIL
+    if not msg.from_user or msg.from_user.id != CREATOR_ID or not await mod_group(msg):
+        await reply(msg, "({15})Эту команду может использовать только создатель, в основном чате.")
+        return
+    if await get_config("ny2027_started"):
+        await reply(msg, "({8})Эта команда одноразовая: окно уже запускалось.")
+        return
+    now = now_ts()
+    until = now + 24 * 3600
+    await set_config("ny2027_started", str(now))
+    await set_config("ny2027_until", str(until))
+    _NY_UNTIL = until
+    if await game_give(CREATOR_ID, "title", NY_TITLE_KEY):  # создатель — первый
+        await game_give(CREATOR_ID, *NY_GIFT)
+    await reply(msg, f"({{20}})Создатель получил титул «{NY_TITLE_NAME}» первым.\n"
+                     f"Окно открыто на 24 часа — до {datetime.fromtimestamp(until, MSK):%d.%m %H:%M} МСК. "
+                     f"Каждый, кто напишет в чат, получит титул один раз и навсегда.")
 
 
 # ---------------------------- БАН ----------------------------
@@ -11638,6 +11699,10 @@ async def pvp_finish(room: dict, winner: int, loser: int, reason: str) -> None:
                         f"{SIDES[L['side']][0]} {L['name']} теряет <b>−{thousands(loss)} {l_rep}</b>")
         notify[winner] = [f"🏆 Победа! <b>+{thousands(gain)} {w_rep}</b>"]
         notify[loser] = [f"💀 Поражение: <b>−{thousands(loss)} {l_rep}</b>"]
+        if await ny_until() > now_ts() and random.random() * 100 < GD.PVP_DROP_CHANCE:
+            for kind, key in GD.PVP_DROPS:  # один предмет на игрока: game_give вернёт True только в первый раз
+                if await game_give(winner, kind, key):
+                    notify[winner].append(f"⚔️ Выпало: <b>{esc(game_item_name(kind, key))}</b>")
         cd_line = f"{eff + 1}/{GD.PVP_POINTS_MAX}"
     # мастери предметам комбо — всегда (даже на кулдауне): победитель 10–50, проигравший 10–20
     mast_rows = []
